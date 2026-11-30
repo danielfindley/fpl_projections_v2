@@ -32,6 +32,7 @@ DURABILITY_FEATURES = (
     "career_full90_rate",
     "career_gws_prior",
 )
+NEXT_UNKNOWN = 3  # next_state code for "next fixture not observed" (horizon 1)
 
 
 def _role_state(minutes: pd.Series) -> np.ndarray:
@@ -119,7 +120,16 @@ def build_horizon_training_frame(
             how="inner",
         )
         frames.append(part)
-    return pd.concat(frames, ignore_index=True), grid
+    frame = pd.concat(frames, ignore_index=True)
+    # What happened at the next fixture (absent / sub / 60+). Later horizons are
+    # fitted conditional on it, so a forecast can feed in the weekly model's GW+1
+    # probabilities, lineups included. At horizon 1 it is the label, so unknown.
+    nxt = (target.groupby(["player_id", "season", "target_gameweek"])["role_state"].max()
+           .clip(upper=2).rename("next_state").reset_index()
+           .rename(columns={"target_gameweek": "gameweek"}))
+    frame = frame.merge(nxt, on=["player_id", "season", "gameweek"], how="left")
+    frame["next_state"] = frame["next_state"].where(frame["horizon"] > 1).fillna(NEXT_UNKNOWN)
+    return frame, grid
 
 
 def current_durability(grid: pd.DataFrame) -> pd.DataFrame:
@@ -152,7 +162,9 @@ class HorizonRoleModel:
         self.features = list(APPEARANCE_FEATURES)
         if use_durability:
             self.features += list(DURABILITY_FEATURES)
-        self.features += ["horizon"]
+        # target_gameweek: regulars miss fewer games early in a season (under-forecast
+        # by 4-5 min in GW1-12 of each of the last three seasons without it).
+        self.features += ["horizon", "target_gameweek", "next_state"]
         defaults = {
             "objective": "multi:softprob",
             "num_class": 4,
@@ -189,12 +201,36 @@ class HorizonRoleModel:
         self.is_fitted = True
         return self
 
-    def predict_proba(self, frame: pd.DataFrame) -> np.ndarray:
+    def _raw_proba(self, frame: pd.DataFrame) -> np.ndarray:
+        probabilities = np.asarray(self.model.predict_proba(self._prepare_x(frame)), dtype=float)
+        return probabilities / probabilities.sum(axis=1, keepdims=True)
+
+    def predict_proba(self, frame: pd.DataFrame,
+                      next_probability: Optional[np.ndarray] = None) -> np.ndarray:
+        """Role probabilities; horizons 2+ are mixed over the next fixture's outcome.
+
+        ``next_probability`` is an (n, 3) absent / sub / 60+ forecast for each
+        row's next fixture (the weekly model's, with lineups). Rows without one
+        (NaN) use this model's own horizon-1 forecast instead.
+        """
         if not self.is_fitted:
             raise ValueError("HorizonRoleModel is not fitted")
-        probabilities = self.model.predict_proba(self._prepare_x(frame))
-        probabilities = np.asarray(probabilities, dtype=float)
-        return probabilities / probabilities.sum(axis=1, keepdims=True)
+        out = self._raw_proba(frame.assign(next_state=NEXT_UNKNOWN))
+        later = pd.to_numeric(frame["horizon"], errors="coerce").fillna(1).to_numpy() > 1
+        if not later.any():
+            return out
+        rows = frame[later]
+        own = self._raw_proba(rows.assign(
+            target_gameweek=rows["target_gameweek"] - rows["horizon"] + 1,
+            horizon=1, next_state=NEXT_UNKNOWN))
+        weights = np.column_stack([own[:, 0], own[:, 1], own[:, 2] + own[:, 3]])
+        if next_probability is not None:
+            given = np.asarray(next_probability, dtype=float)[later]
+            known = np.isfinite(given).all(axis=1)
+            weights[known] = given[known]
+        out[later] = sum(weights[:, [state]] * self._raw_proba(rows.assign(next_state=state))
+                         for state in range(3))
+        return out / out.sum(axis=1, keepdims=True)
 
     def feature_importance(self) -> pd.DataFrame:
         return pd.DataFrame({
@@ -370,6 +406,7 @@ class FiveWeekForecaster:
         self.seed = int(seed)
         self.fpl_positions = get_fpl_positions()
         self.live_availability = live_availability or {}
+        self._next_week = None  # GW+1 absent / sub / 60+ by player_id, set at horizon 1
 
     def _live_chance(self, player_name: str, fallback: float = 100.0, team=None) -> float:
         """Resolve the true current FPL chance after the build-step inclusion shim."""
@@ -405,7 +442,10 @@ class FiveWeekForecaster:
             ]
 
         role_input = prepare_role_input(future, self.durability, horizon)
-        probability = self.role_model.predict_proba(role_input)
+        role_input["target_gameweek"] = int(gameweek)
+        next_probability = (self._next_week.reindex(future["player_id"]).to_numpy()
+                            if horizon > 1 and self._next_week is not None else None)
+        probability = self.role_model.predict_proba(role_input, next_probability)
         probability = apply_live_availability(
             probability,
             future.get("fpl_chance_of_playing", pd.Series(100, index=future.index)),
@@ -419,6 +459,9 @@ class FiveWeekForecaster:
             # lineups + live availability). The horizon model has no lineup input.
             horizon_probability = probability
             probability, state_minutes = p._weekly_minutes_distribution(future, verbose)
+            # Later horizons condition on this GW+1 forecast (first fixture of a double).
+            self._next_week = (pd.DataFrame(probability, index=future["player_id"].to_numpy())
+                               .groupby(level=0).first())
             seed = self.seed
             display = weekly_display_roles(probability, horizon_probability)
         else:

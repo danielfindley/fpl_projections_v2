@@ -32,6 +32,10 @@ def test_direct_horizon_target_is_future_week_and_features_are_shifted():
     assert row["target_minutes"] == 70
     assert row["role_state"] == 2
     assert row["last_minutes"] == 90
+    # Conditioned on the anchor week's own outcome (GW2: 0 min -> absent); unknown at horizon 1.
+    assert row["next_state"] == 0
+    first = frame[(frame["gameweek"] == 2) & (frame["horizon"] == 1)].iloc[0]
+    assert first["next_state"] == 3
 
 
 def test_current_durability_includes_latest_observed_week():
