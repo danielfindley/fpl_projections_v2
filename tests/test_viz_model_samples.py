@@ -16,3 +16,63 @@ def test_clean_sheet_display_name_resolves_team_side_sample_counts():
 
     assert '4,454 &rarr; 200' in html
     assert 'team-sides' in html
+
+
+def _free_hit_inputs():
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(0)
+    teams = [{'id': i, 'short_name': f'T{i:02d}'} for i in range(1, 11)]
+    elements, rows = [], []
+    for i in range(1, 121):
+        typ = (1, 2, 2, 3, 3, 4)[i % 6]
+        elements.append({'id': i, 'now_cost': int(rng.integers(40, 110)),
+                         'element_type': typ, 'team': 1 + i % 10})
+        rows.append({'fpl_id': i, 'web_name': f'P{i}', 'team': f'Team {1 + i % 10}',
+                     'position': typ, 'expected_points': float(rng.uniform(0, 7))})
+    fixtures = [{'team_h': h, 'team_a': h + 1} for h in range(1, 11, 2)]
+    return pd.DataFrame(rows), {'teams': teams, 'elements': elements}, fixtures
+
+
+def test_free_hit_pick_is_a_legal_squad():
+    from src.optimizer import pick_free_hit
+    export, bootstrap, fixtures = _free_hit_inputs()
+    squad = pick_free_hit(export, 13, bootstrap=bootstrap, fixtures=fixtures)
+    assert len(squad) == 15 and squad['price'].sum() <= 100.0
+    assert squad['element_type'].value_counts().to_dict() == {1: 2, 2: 5, 3: 5, 4: 3}
+    assert squad['team_id'].value_counts().max() <= 3
+    xi = squad[squad['start'] == 1]
+    assert len(xi) == 11 and (xi['element_type'] == 1).sum() == 1
+    assert xi['captain'].sum() == 1 and xi['vice'].sum() == 1
+    assert not (xi['captain'] & xi['vice']).any()
+    # Backup keeper is 0, outfield bench is ordered 1-3, starters are -1.
+    assert sorted(squad.loc[squad['start'] == 0, 'bench']) == [0, 1, 2, 3]
+    assert (xi['bench'] == -1).all()
+    assert squad['fixture'].str.match(r'T\d\d \((H|A)\)').all()
+
+
+def test_distribution_page_has_four_tabs_with_free_hit_pitch(tmp_path):
+    import numpy as np
+    from src.optimizer import pick_free_hit
+    from src.viz import generate_distribution_html
+    from tests.test_five_week import _match_forecast
+    export, bootstrap, fixtures = _free_hit_inputs()
+    free_hit = pick_free_hit(export, 13, bootstrap=bootstrap, fixtures=fixtures)
+    frame = _match_forecast()
+    frame['fpl_position'] = 'MID'
+    frame['_sim_idx'] = np.arange(len(frame))
+    frame['exp_total_pts'] = 1.5
+    sims = {key: np.zeros((4, len(frame))) for key in ('goals', 'assists', 'cs', 'bonus')}
+    sims['total_points'] = np.tile(np.arange(4.)[:, None], (1, len(frame)))
+    output = tmp_path / 'distributions.html'
+    generate_distribution_html(frame, sims, output_path=output, gameweek=13,
+                               predictions_per_fixture=frame, free_hit=free_hit)
+    html = output.read_text(encoding='utf-8')
+    for tab in ('players', 'teams', 'free-hit', 'performance'):
+        assert f'data-tab="{tab}"' in html and f'id="tab-{tab}"' in html
+    assert '<title>GW13 FPL Projections</title>' in html
+    assert 'GW13 Free Hit Squad' in html
+    assert html.count('class="fh-p"') == 15
+    assert html.count('class="fh-badge">C<') == 1
+    assert 'GW13 Fixture Forecasts' in html
+    assert '<!--__' not in html and 'side-col' not in html

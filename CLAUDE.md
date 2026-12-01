@@ -213,7 +213,7 @@ Prices exist **only in the FPL API** (`bootstrap-static` → `now_cost`, in tent
 
 ## Visualization (src/viz.py)
 
-`generate_distribution_html()` produces a standalone HTML file (`distributions.html`) with:
+`generate_distribution_html()` produces a standalone HTML file (`distributions.html`) split into four tabs: Player Projections (default: ridge plot / mobile cards), Teams (fixture forecasts), FH Squad (`free_hit=`, the `optimizer.pick_free_hit()` squad fplbench would build from `fpl_predictions.csv`, drawn on a pitch with club kits from `_KITS`) and Model Performance (previous-GW review, sample notes, metrics, calibration). Contents:
 - D3.js ridge plot showing Monte Carlo points distributions for top outfield players
 - Exact evaluation-vs-final-training sample descriptions
 - Sub-model metrics with train/test counts, overall FPL points metrics, and calibration using the same holdout sample

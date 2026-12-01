@@ -363,6 +363,102 @@ def _build_fixture_forecasts_html(predictions_per_fixture, gameweek=None):
 # Dot colours: DEF/MID/FWD match the ridge-plot legend so the two views agree.
 _POS_COLOR = {'GK': '#a371f7', 'DEF': '#3fb950', 'MID': '#58a6ff', 'FWD': '#d29922'}
 
+# Home kits by FPL short name: (body, sleeves/trim, 'plain' or 'stripes').
+# Clubs not listed fall back to a neutral grey kit.
+_KITS = {
+    'ARS': ('#ef0107', '#ffffff', 'plain'), 'AVL': ('#670e36', '#95bfe5', 'plain'),
+    'BOU': ('#da291c', '#111111', 'stripes'), 'BRE': ('#e30613', '#ffffff', 'stripes'),
+    'BHA': ('#0057b8', '#ffffff', 'stripes'), 'BUR': ('#6c1d45', '#99d6ea', 'plain'),
+    'CHE': ('#034694', '#ffffff', 'plain'), 'COV': ('#5cb8e6', '#ffffff', 'plain'),
+    'CRY': ('#1b458f', '#c4122e', 'stripes'), 'EVE': ('#003399', '#ffffff', 'plain'),
+    'FUL': ('#ffffff', '#111111', 'plain'), 'HUL': ('#f5a12d', '#111111', 'stripes'),
+    'IPS': ('#0044a9', '#ffffff', 'plain'), 'LEE': ('#ffffff', '#1d428a', 'plain'),
+    'LEI': ('#003090', '#fdbe11', 'plain'), 'LIV': ('#c8102e', '#c8102e', 'plain'),
+    'MCI': ('#6cabdd', '#ffffff', 'plain'), 'MUN': ('#da291c', '#111111', 'plain'),
+    'NEW': ('#111111', '#ffffff', 'stripes'), 'NFO': ('#dd0000', '#ffffff', 'plain'),
+    'NOR': ('#fff200', '#00a650', 'plain'), 'SHU': ('#ee2737', '#ffffff', 'stripes'),
+    'SOU': ('#d71920', '#ffffff', 'stripes'), 'SUN': ('#eb172b', '#ffffff', 'stripes'),
+    'TOT': ('#ffffff', '#132257', 'plain'), 'WAT': ('#fbee23', '#ed2127', 'plain'),
+    'WHU': ('#7a263a', '#1bb1e7', 'plain'), 'WOL': ('#fdb913', '#231f20', 'plain'),
+}
+_GK_KIT = '#c6f432'
+
+
+def _shirt_svg(team_short, is_gk=False):
+    """A small home shirt in the club's colours (keepers wear a fixed lime body)."""
+    body, trim, style = _KITS.get(str(team_short), ('#8b949e', '#c9d1d9', 'plain'))
+    if is_gk:
+        body, style = _GK_KIT, 'plain'
+    shape = 'M13 4 L4 9 L7.5 17 L11 15.5 L11 36 L29 36 L29 15.5 L32.5 17 L36 9 L27 4 Q20 9 13 4 Z'
+    stripes = ''
+    if style == 'stripes':
+        stripes = ''.join(f'<rect x="{x}" y="4" width="3" height="32" fill="{trim}"/>'
+                          for x in (14, 20, 26))
+    clip = f'fh-clip-{team_short}-{int(is_gk)}'
+    return (
+        f'<svg class="fh-kit" viewBox="0 0 40 40" aria-hidden="true">'
+        f'<defs><clipPath id="{clip}"><path d="{shape}"/></clipPath></defs>'
+        f'<g clip-path="url(#{clip})"><path d="{shape}" fill="{body}"/>{stripes}'
+        f'<path d="M13 4 L4 9 L7.5 17 L11 15.5 Z M27 4 L36 9 L32.5 17 L29 15.5 Z" fill="{trim if style == "plain" else body}"/></g>'
+        f'<path d="{shape}" fill="none" stroke="rgba(0,0,0,.45)" stroke-width="1"/>'
+        f'<path d="M15 5 Q20 10 25 5" fill="none" stroke="{trim}" stroke-width="1.6"/>'
+        f'</svg>')
+
+
+def _build_free_hit_html(free_hit, gameweek=None):
+    """Render the fplbench-style Free Hit pick on a pitch, bench underneath."""
+    if free_hit is None or not len(free_hit):
+        return ('<p style="color:#8b949e;text-align:center;margin:40px 0;font-size:13px">'
+                'No Free Hit squad this week.</p>')
+
+    def card(r, bench_label=None):
+        is_gk = int(r['element_type']) == 1
+        pts = float(r['expected_points'])
+        badge = ''
+        if int(r.get('captain', 0)):
+            badge, pts = '<span class="fh-badge">C</span>', 2 * pts
+        elif int(r.get('vice', 0)):
+            badge = '<span class="fh-badge fh-vice">V</span>'
+        order = f'<span class="fh-order">{bench_label}</span>' if bench_label else ''
+        return (
+            f'<div class="fh-p" title="{escape(str(r["team"]))} &middot; £{float(r["price"]):.1f}m">'
+            f'<div class="fh-shirt">{_shirt_svg(r["team_short"], is_gk)}{badge}{order}</div>'
+            f'<div class="fh-name">{escape(str(r["web_name"]))}</div>'
+            f'<div class="fh-fix">{escape(str(r.get("fixture") or ""))}</div>'
+            f'<div class="fh-pts">{pts:.1f}</div>'
+            f'</div>')
+
+    xi = free_hit[free_hit['start'] == 1]
+    rows = ''.join(
+        f'<div class="fh-row">{"".join(card(r) for _, r in xi[xi["element_type"] == k].iterrows())}</div>'
+        for k in (1, 2, 3, 4))
+    bench = free_hit[free_hit['start'] == 0].sort_values('bench')
+    bench_html = ''.join(card(r, 'GK' if int(r['bench']) == 0 else str(int(r['bench'])))
+                         for _, r in bench.iterrows())
+
+    points = float(xi['expected_points'].sum() + xi.loc[xi['captain'] == 1, 'expected_points'].sum())
+    cost = float(free_hit['price'].sum())
+    formation = '-'.join(str(int((xi['element_type'] == k).sum())) for k in (2, 3, 4))
+    label = f'GW{gameweek} ' if gameweek else ''
+    return f'''
+<div class="fh-wrap">
+  <h2 class="fh-title">{label}Free Hit Squad</h2>
+  <div class="fh-stats">
+    <div><span>{points:.1f}</span>Projected pts</div>
+    <div><span>{formation}</span>Formation</div>
+    <div><span>&pound;{cost:.1f}m</span>Squad cost</div>
+  </div>
+  <div class="fh-pitch">
+    <div class="fh-lines"><i class="fh-box"></i><i class="fh-half"></i><i class="fh-circle"></i></div>
+    {rows}
+  </div>
+  <div class="fh-bench-label">Bench</div>
+  <div class="fh-bench">{bench_html}</div>
+  <p class="fh-note">The squad fplbench builds from our published projections: best 15 under
+  &pound;100.0m, max three per club, captain doubled (shown doubled above). Vice, backup keeper and bench
+  are weighted by how often they actually score. Points include the chance a player doesn&rsquo;t appear.</p>
+</div>'''
+
 
 def _build_calibration_svg(calibration, sample_note=None):
     """Render predicted-vs-actual calibration as overlaid line plots.
@@ -703,14 +799,16 @@ def generate_distribution_html(
     predictions_per_fixture=None,
     squad=None,
     last_gw_review=None,
+    free_hit=None,
 ):
-    """Generate a self-contained responsive HTML file.
+    """Generate a self-contained responsive HTML file with four tabs.
 
-    Emits one file containing both the desktop D3 ridge plot and the
-    mobile card layout as inert ``<template>`` elements. At load time an
-    outer script picks the right one based on viewport width (<=768px
-    activates mobile). ``squad`` is accepted for archived callers but is no
-    longer rendered on the distributions page.
+    Player Projections (default) holds the desktop D3 ridge plot and the
+    mobile card layout as inert ``<template>`` elements; at load time one is
+    picked by viewport width (<=768px activates mobile). Teams holds the
+    fixture forecasts, FH Squad the ``optimizer.pick_free_hit`` squad, and
+    Model Performance last week's review plus the holdout metrics.
+    ``squad`` is accepted for archived callers but is not rendered.
     """
     players_data, all_totals_flat = _build_player_data(predictions, simulations, top_n, predictions_per_fixture)
 
@@ -740,11 +838,13 @@ def generate_distribution_html(
     html = html.replace('__MOBILE_SCRIPT__', m_script)
     html = html.replace('/*__DATA__*/null', json.dumps(data))
     html = html.replace('__N_SIMS__', f'{len(all_totals_flat[0]):,}')
+    html = html.replace('__PAGE_TITLE__', f'{gw_label} FPL Projections'.strip())
     html = html.replace('<!--__LASTGW__-->', _build_last_gw_html(last_gw_review))
     html = html.replace('<!--__METRICS__-->', _build_metrics_html(
         metrics, predictions, predictions_per_fixture, gameweek))
     html = html.replace('<!--__FIXTURES__-->', _build_fixture_forecasts_html(
         predictions_per_fixture, gameweek))
+    html = html.replace('<!--__FREEHIT__-->', _build_free_hit_html(free_hit, gameweek))
 
     Path(output_path).write_text(html, encoding='utf-8')
     print(f"Distribution visualization saved to: {output_path}")
@@ -766,9 +866,8 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
 body{
   background:#0d1117;color:#c9d1d9;
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
-  display:flex;justify-content:center;padding:20px 10px;
 }
-.container{width:100%;max-width:1100px;min-width:0}
+.container{width:100%;max-width:1100px;min-width:0;margin:0 auto;padding:20px 10px}
 header{text-align:center;margin-bottom:18px}
 h1{font-size:22px;font-weight:700;color:#e6edf3;margin-bottom:4px}
 .subtitle{font-size:13px;color:#8b949e}
@@ -828,12 +927,6 @@ h1{font-size:22px;font-weight:700;color:#e6edf3;margin-bottom:4px}
 .method-body strong{color:#c9d1d9}
 .method-body ul{margin:4px 0 8px 18px}
 .method-body li{margin-bottom:3px}
-/* The review and metrics column sits beside the ridge plot on desktop. */
-.side-col{
-  display:flex;flex-direction:column;align-items:stretch;
-  flex:0 0 340px;min-width:0;margin-left:18px;
-}
-.side-col > div[style]{max-width:100% !important;margin-left:0 !important;margin-right:0 !important;overflow-x:auto}
 </style>
 </head>
 <body>
@@ -1110,11 +1203,6 @@ if (document.readyState === 'loading') {
 }
 window.addEventListener('resize', render);
 </script>
-<div class="side-col">
-<!--__LASTGW__-->
-<!--__METRICS__-->
-<!--__FIXTURES__-->
-</div>
 </body>
 </html>
 """
@@ -1135,13 +1223,9 @@ _MOBILE_TEMPLATE = r"""<!DOCTYPE html>
 body{
   background:#0d1117;color:#c9d1d9;
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
-  padding:12px;-webkit-tap-highlight-color:transparent;
-  display:flex;justify-content:center;
+  -webkit-tap-highlight-color:transparent;
 }
-.page{width:100%;max-width:560px;min-width:0}
-.page > div[style]{width:100% !important;max-width:100% !important;overflow:hidden}
-.page table{table-layout:fixed}
-.page th,.page td{min-width:0;overflow-wrap:anywhere}
+.page{width:100%;max-width:560px;min-width:0;margin:0 auto;padding:12px}
 .header{text-align:center;margin-bottom:14px}
 .header h1{font-size:18px;font-weight:700;color:#e6edf3}
 .header p{font-size:12px;color:#8b949e;margin-top:2px}
@@ -1232,8 +1316,6 @@ body{
   <h1 id="title">FPL Points Distribution</h1>
   <p>Monte Carlo Simulation &middot; Tap card for details</p>
 </div>
-<!--__LASTGW__-->
-<!--__METRICS__-->
 <div class="controls">
   <div class="pill active" data-pos="ALL">All</div>
   <div class="pill" data-pos="DEF">DEF</div>
@@ -1251,7 +1333,6 @@ body{
   </select>
 </div>
 <div class="cards" id="cards"></div>
-<!--__FIXTURES__-->
 </div>
 
 <script src="https://d3js.org/d3.v7.min.js"></script>
@@ -1419,14 +1500,102 @@ _RESPONSIVE_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FPL Points Distribution</title>
+<title>__PAGE_TITLE__</title>
 <script src="https://d3js.org/d3.v7.min.js"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#0d1117;color:#c9d1d9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+.tabbar{position:sticky;top:0;z-index:50;background:#0d1117;border-bottom:1px solid #30363d}
+.tabbar-inner{max-width:1100px;margin:0 auto;padding:0 12px;display:flex;align-items:center;gap:20px}
+.brand{font-size:14px;font-weight:700;color:#e6edf3;white-space:nowrap}
+.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{background:none;border:0;border-bottom:2px solid transparent;color:#8b949e;
+  font:inherit;font-size:13px;font-weight:500;padding:14px 12px 12px;cursor:pointer;white-space:nowrap}
+.tab:hover{color:#e6edf3}
+.tab.active{color:#e6edf3;border-bottom-color:#f78166;font-weight:600}
+.tab .short{display:none}
+.panel[hidden]{display:none}
+.static-panel{max-width:680px;margin:0 auto;padding:8px 12px 40px}
+.static-panel table{table-layout:fixed}
+.static-panel th,.static-panel td{min-width:0;overflow-wrap:anywhere}
+.perf-grid{max-width:1240px;margin:0 auto;padding:8px 12px 40px;display:grid;grid-template-columns:1fr;gap:0 24px}
+@media (min-width:1100px){.perf-grid{grid-template-columns:1fr 1fr;align-items:start}}
+.perf-grid > *{min-width:0}
+.empty{color:#8b949e;text-align:center;margin:40px 0;font-size:13px}
+@media (max-width:768px){
+  .brand{display:none}
+  .tabbar-inner{padding:0 4px;gap:0}
+  .tab{padding:13px 10px 11px}
+  .tab .long{display:none}.tab .short{display:inline}
+}
+/* Free Hit pitch */
+.fh-wrap{max-width:760px;margin:0 auto;padding:20px 12px 40px}
+.fh-title{text-align:center;font-size:20px;font-weight:700;color:#e6edf3;margin-bottom:12px}
+.fh-stats{display:flex;justify-content:center;gap:10px;margin-bottom:16px}
+.fh-stats > div{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:8px 16px;
+  text-align:center;font-size:11px;color:#8b949e;min-width:96px}
+.fh-stats span{display:block;font-size:18px;font-weight:700;color:#e6edf3;font-variant-numeric:tabular-nums}
+.fh-stats > div:first-child span{color:#f0883e}
+.fh-pitch{position:relative;border-radius:12px;overflow:hidden;padding:18px 6px 22px;
+  display:flex;flex-direction:column;gap:18px;border:1px solid #30363d;
+  background:repeating-linear-gradient(180deg,#1a5c34 0 44px,#1d6639 44px 88px)}
+.fh-lines{position:absolute;inset:0;pointer-events:none}
+.fh-lines i{position:absolute;border:2px solid rgba(255,255,255,.16)}
+.fh-box{left:28%;right:28%;top:-2px;height:17%;border-top:0 !important}
+.fh-half{left:-2px;right:-2px;bottom:-2px;height:0;border-width:2px 0 0 !important}
+.fh-circle{left:50%;bottom:-60px;width:120px;height:120px;margin-left:-60px;border-radius:50%}
+.fh-row{position:relative;display:flex;justify-content:center;gap:8px}
+.fh-p{width:92px;min-width:0;text-align:center;flex:0 1 92px}
+.fh-shirt{position:relative;width:52px;height:52px;margin:0 auto 2px}
+.fh-kit{width:100%;height:100%;display:block;filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))}
+.fh-badge{position:absolute;top:2px;right:-4px;width:19px;height:19px;border-radius:50%;
+  background:#0d1117;color:#fff;font-size:11px;font-weight:800;line-height:19px;border:1.5px solid #fff}
+.fh-vice{background:#30363d}
+.fh-order{position:absolute;top:2px;left:-4px;min-width:19px;height:19px;padding:0 4px;border-radius:10px;
+  background:#30363d;color:#c9d1d9;font-size:10px;font-weight:700;line-height:19px}
+.fh-name{background:#f0f6fc;color:#0d1117;font-size:12px;font-weight:700;padding:3px 4px;
+  border-radius:4px 4px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fh-fix{background:#21262d;color:#c9d1d9;font-size:10px;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fh-pts{background:#161b22;color:#f0883e;font-size:13px;font-weight:700;padding:2px 4px 3px;
+  border-radius:0 0 4px 4px;font-variant-numeric:tabular-nums}
+.fh-bench-label{text-align:center;font-size:11px;font-weight:600;letter-spacing:.08em;
+  text-transform:uppercase;color:#8b949e;margin:16px 0 8px}
+.fh-bench{display:flex;justify-content:center;gap:8px;background:#161b22;border:1px solid #30363d;
+  border-radius:12px;padding:14px 6px}
+.fh-note{font-size:11px;line-height:1.55;color:#8b949e;text-align:center;max-width:560px;margin:14px auto 0}
+@media (max-width:560px){
+  .fh-wrap{padding:14px 6px 32px}
+  .fh-pitch{padding:14px 2px 18px;gap:14px}
+  .fh-row,.fh-bench{gap:3px}
+  .fh-p{flex-basis:66px;width:66px}
+  .fh-shirt{width:40px;height:40px}
+  .fh-name{font-size:10px;padding:2px 2px}
+  .fh-fix{font-size:9px;padding:1px 2px}
+  .fh-pts{font-size:11px}
+  .fh-stats > div{min-width:0;padding:6px 10px}
+  .fh-stats span{font-size:15px}
+}
 </style>
 </head>
 <body>
+<div class="tabbar">
+  <div class="tabbar-inner">
+    <div class="brand">__PAGE_TITLE__</div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="players" role="tab"><span class="long">Player Projections</span><span class="short">Players</span></button>
+      <button class="tab" data-tab="teams" role="tab">Teams</button>
+      <button class="tab" data-tab="free-hit" role="tab">FH Squad</button>
+      <button class="tab" data-tab="performance" role="tab"><span class="long">Model Performance</span><span class="short">Performance</span></button>
+    </nav>
+  </div>
+</div>
+<main>
+<section class="panel" id="tab-players"></section>
+<section class="panel" id="tab-teams" hidden><div class="static-panel"><!--__FIXTURES__--></div></section>
+<section class="panel" id="tab-free-hit" hidden><!--__FREEHIT__--></section>
+<section class="panel" id="tab-performance" hidden><div class="perf-grid"><div><!--__LASTGW__--></div><div><!--__METRICS__--></div></div></section>
+</main>
 <template id="desktop-tmpl">
 <style>
 __DESKTOP_STYLE__
@@ -1457,9 +1626,30 @@ function activate(id) {
     s.textContent = old.textContent;
     old.parentNode.replaceChild(s, old);
   });
-  document.body.appendChild(frag);
+  document.getElementById('tab-players').appendChild(frag);
 }
 activate(window.matchMedia('(max-width: 768px)').matches ? 'mobile-tmpl' : 'desktop-tmpl');
+
+// Tabs: a panel with nothing in it says so instead of showing a blank page.
+document.querySelectorAll('.panel').forEach(p => {
+  if (p.id !== 'tab-players' && !p.textContent.trim()) {
+    p.insertAdjacentHTML('beforeend', '<p class="empty">Nothing to show this week.</p>');
+  }
+});
+function showTab(name) {
+  if (!document.getElementById('tab-' + name)) name = 'players';
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('.panel').forEach(p => { p.hidden = p.id !== 'tab-' + name; });
+  // The ridge plot sizes itself to its container, which is 0 wide while hidden.
+  if (name === 'players') window.dispatchEvent(new Event('resize'));
+}
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {
+  showTab(t.dataset.tab);
+  history.replaceState(null, '', t.dataset.tab === 'players' ? location.pathname : '#' + t.dataset.tab);
+  window.scrollTo(0, 0);
+}));
+if (location.hash) showTab(location.hash.slice(1));
+window.addEventListener('hashchange', () => showTab(location.hash.slice(1) || 'players'));
 </script>
 </body>
 </html>

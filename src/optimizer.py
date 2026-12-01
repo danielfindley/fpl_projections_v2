@@ -397,3 +397,94 @@ def _print_squad(result: dict):
     for i, (_, r) in enumerate(bench.iterrows(), 1):
         print(f"  {i:>2} {r['player_name'][:23]:<24}{r['fpl_position']:<5}{str(r['team'])[:17]:<18}"
               f"{r['price']:>6.1f}{r['exp_pts_uncond']:>8.2f}{r.get('pred_appear_prob', float('nan')):>8.2f}")
+
+
+# fplbench grades a Free Hit squad built from each model's published CSV. These are
+# the multipliers its scoring implies (fitted on GW10 2026/27, where they reproduce
+# its 70-point squad): the captain doubles, and the vice, the backup keeper and each
+# bench slot pay out only when someone above them blanks.
+FPLBENCH_WEIGHTS = dict(cap=2.0, vice=1.0322, gk=0.0194, b1=0.2603, b2=0.0751, b3=0.0165)
+
+
+def pick_free_hit(export: pd.DataFrame, gameweek: int, bootstrap: dict = None,
+                  fixtures: list = None, budget: float = BUDGET) -> pd.DataFrame:
+    """The Free Hit squad fplbench would pick from our ``fpl_predictions.csv``.
+
+    ``export`` is the frame ``FPLPipeline.export_fpl_predictions`` returns
+    (``fpl_id``, ``expected_points`` unconditional). Prices are FPL's ``now_cost``.
+    Returns the 15 with ``start``, ``captain``, ``vice`` and ``bench`` (0 for the
+    backup keeper, 1-3 for the outfield autosub order), plus team short names and
+    an ``fixture`` label such as ``LEE (H)``.
+    """
+    import requests
+    if bootstrap is None:
+        bootstrap = requests.get('https://fantasy.premierleague.com/api/bootstrap-static/',
+                                 timeout=20).json()
+    if fixtures is None:
+        fixtures = requests.get(f'https://fantasy.premierleague.com/api/fixtures/?event={gameweek}',
+                                timeout=20).json()
+    short = {t['id']: t['short_name'] for t in bootstrap['teams']}
+    el = pd.DataFrame([{'fpl_id': e['id'], 'price': e['now_cost'] / 10.0,
+                        'element_type': e['element_type'], 'team_id': e['team']}
+                       for e in bootstrap['elements']])
+    t = export[['fpl_id', 'web_name', 'team', 'position', 'expected_points']].merge(el, on='fpl_id')
+    t['team_short'] = t['team_id'].map(short)
+    labels = {}
+    for f in fixtures:
+        labels.setdefault(f['team_h'], []).append(f"{short[f['team_a']]} (H)")
+        labels.setdefault(f['team_a'], []).append(f"{short[f['team_h']]} (A)")
+    t['fixture'] = t['team_id'].map(lambda i: ', '.join(labels.get(i, [])))
+
+    # Every plausible pick plus the cheapest enablers in each position.
+    pool = pd.concat([t[t['expected_points'] > 0].nlargest(260, 'expected_points'),
+                      t.sort_values('price').groupby('element_type').head(6)])
+    t = pool.drop_duplicates('fpl_id').reset_index(drop=True)
+    n, p = len(t), t['expected_points'].to_numpy(float)
+    typ, gk = t['element_type'].to_numpy(), t['element_type'].to_numpy() == 1
+    w = FPLBENCH_WEIGHTS
+    # Variables: squad X, start S, captain C, vice V, outfield bench slots B1-B3.
+    X, S, C, V, B1, B2, B3 = (np.arange(n) + k * n for k in range(7))
+    obj = np.zeros(7 * n)
+    obj[X[gk]] = w['gk'] * p[gk]                       # a squad keeper who doesn't start
+    obj[S] = p
+    obj[S[gk]] = p[gk] * (1 - w['gk'])
+    obj[C], obj[V] = (w['cap'] - 1) * p, (w['vice'] - 1) * p
+    obj[B1], obj[B2], obj[B3] = w['b1'] * p, w['b2'] * p, w['b3'] * p
+
+    A, lo, hi = [], [], []
+
+    def con(idx, coef, low, high):
+        r = np.zeros(7 * n)
+        r[idx] = coef
+        A.append(r), lo.append(low), hi.append(high)
+
+    con(X, 1, SQUAD_SIZE, SQUAD_SIZE)
+    con(X, t['price'].to_numpy(), 0, budget)
+    for k, q in ((1, 2), (2, 5), (3, 5), (4, 3)):
+        con(X[typ == k], 1, q, q)
+    for club in t['team_id'].unique():
+        con(X[t['team_id'].to_numpy() == club], 1, 0, MAX_PER_TEAM)
+    con(S, 1, XI_SIZE, XI_SIZE)
+    for k, (low, high) in ((1, (1, 1)), (2, (3, 5)), (3, (2, 5)), (4, (1, 3))):
+        con(S[typ == k], 1, low, high)
+    con(C, 1, 1, 1)
+    con(V, 1, 1, 1)
+    for B in (B1, B2, B3):
+        con(B[~gk], 1, 1, 1)
+        con(B[gk], 1, 0, 0)
+    for i in range(n):
+        con([S[i], X[i]], [1, -1], -1, 0)                          # starter is squadded
+        con([C[i], V[i], S[i]], [1, 1, -1], -1, 0)                 # captain, vice: distinct starters
+        if not gk[i]:
+            con([B1[i], B2[i], B3[i], X[i], S[i]], [1, 1, 1, -1, 1], 0, 0)  # benched = squad - start
+    res = milp(-obj, constraints=LinearConstraint(np.array(A), lo, hi),
+               integrality=np.ones(7 * n), bounds=Bounds(0, 1))
+    if not res.success:
+        raise RuntimeError(f"Free Hit MILP failed: {res.message}")
+    z = np.round(res.x).astype(int)
+    t['start'], t['captain'], t['vice'] = z[S], z[C], z[V]
+    t['bench'] = np.where(z[S] == 1, -1, z[B1] + 2 * z[B2] + 3 * z[B3])
+    squad = t[z[X] == 1].copy()
+    squad['bench'] = squad['bench'].where(~(squad['element_type'].eq(1) & squad['start'].eq(0)), 0)
+    return squad.sort_values(['start', 'element_type', 'bench', 'expected_points'],
+                             ascending=[False, True, True, False]).reset_index(drop=True)
