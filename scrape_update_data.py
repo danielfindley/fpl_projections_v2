@@ -28,6 +28,7 @@ import time
 import random
 import argparse
 import json
+import re
 import gzip
 from datetime import datetime
 from pathlib import Path
@@ -274,30 +275,49 @@ class FotMobBrowser:
         for c in cookies:
             self._session.cookies.set(c['name'], c['value'], domain=c.get('domain', '.fotmob.com'))
 
-        # Verify cookies work on the new API path
-        test = self._session.get("https://www.fotmob.com/api/data/matchDetails?matchId=4813627")
-        if test.status_code == 200:
-            print(f"Session established! ({len(cookies)} cookies)")
-        else:
-            test.raise_for_status()
+        # Verify match data is reachable (API, or the page fallback below)
+        if self.fetch_match_json(4813627) is None:
+            raise RuntimeError("FotMob match data unreachable via API and match page")
+        print(f"Session established! ({len(cookies)} cookies)")
 
         return self
 
+    # Since Dec 2026 FotMob's /api/data endpoints answer 401 unless the request
+    # carries a signed x-mas header. The public pages embed the same payloads in
+    # __NEXT_DATA__ (pageProps), so a non-200 API call falls back to the page.
+    def _page_props(self, page_path):
+        r = self._session.get(f"https://www.fotmob.com{page_path}", timeout=20)
+        if r.status_code != 200:
+            return None
+        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+        if not m:
+            return None
+        props = json.loads(m.group(1)).get('props', {}).get('pageProps') or None
+        for key in ('fetchingLeagueData', 'ssr', 'canonicalUrl', 'appFallback'):
+            if props:
+                props.pop(key, None)
+        return props
+
+    @staticmethod
+    def _page_for_api(path):
+        """Public page embedding the payload of an /api/data path, or None."""
+        from urllib.parse import urlsplit, parse_qs, urlencode
+        parts = urlsplit(path)
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        if parts.path == '/api/data/matchDetails' and 'matchId' in query:
+            return f"/match/{query['matchId']}"
+        if parts.path == '/api/data/leagues' and 'id' in query:
+            season = {'season': query['season']} if 'season' in query else {}
+            suffix = f"?{urlencode(season)}" if season else ''
+            return f"/leagues/{query['id']}/fixtures/x{suffix}"
+        return None
+
     def fetch_match_json(self, match_id):
         """Fetch match data using the authenticated session cookies."""
-        try:
-            r = self._session.get(
-                f"https://www.fotmob.com/api/data/matchDetails?matchId={match_id}",
-                timeout=15
-            )
-            if r.status_code == 200:
-                return r.json()
-            else:
-                print(f"  API returned {r.status_code} for match {match_id}")
-                return None
-        except Exception as e:
-            print(f"  Request error for match {match_id}: {e}")
-            return None
+        data = self.fetch_json(f"/api/data/matchDetails?matchId={match_id}")
+        if data is None:
+            print(f"  No data for match {match_id} (API and match page)")
+        return data
 
     def fetch_json(self, path):
         """Fetch any FotMob API path using the authenticated session.
@@ -306,7 +326,8 @@ class FotMobBrowser:
             r = self._session.get(f"https://www.fotmob.com{path}", timeout=15)
             if r.status_code == 200:
                 return r.json()
-            return None
+            page = self._page_for_api(path)
+            return self._page_props(page) if page else None
         except Exception:
             return None
 
