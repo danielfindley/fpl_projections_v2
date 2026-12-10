@@ -321,7 +321,7 @@ PLAYER_STATIC = [c for c in dict.fromkeys(
 APP_TOKENS = ['minutes', 'goals', 'assists', 'xg', 'npxg', 'xa', 'shots', 'key_passes',
               'penalty_goals', 'touches_in_opposition_box', 'fotmob_rating', 'is_home',
               'defcon', 'saves', 'fouls_committed', 'yellow_cards', 'bps_target',
-              'elo_opp_def', 'elo_opp_att']
+              'elo_opp_def', 'elo_opp_att', 'match_ease_att']
 # Raw per-match stats. Shots keep the on/off/blocked breakdown (total_shots was
 # deprecated mid-season by FotMob; blocked NaN = 0, which history() fills).
 APP_TOKENS_WIDE = APP_TOKENS + [
@@ -338,7 +338,8 @@ SQUAD_TOKENS = POSITIONS + ['last_minutes', 'last_was_starter', 'gw_gap_since_la
                             'starter_rate_roll3', 'starter_rate_roll5', 'starter_rate_roll10',
                             'full90_rate_roll5']
 TEAM_TOKENS = ['goals', 'goals_conceded', 'xg', 'xga', 'shots_on_target', 'key_passes',
-               'touches', 'is_home', 'elo_opp_def', 'elo_opp_att']
+               'touches', 'is_home', 'elo_opp_def', 'elo_opp_att',
+               'team_xg_excess', 'team_xga_excess']
 TEAM_STATIC = list(dict.fromkeys(
     CleanSheetModel.FEATURES + [
         'prior_lambda', 'is_home', 'elo_team_att', 'elo_team_def',

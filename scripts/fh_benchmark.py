@@ -315,8 +315,8 @@ def _build_gw_candidate_frame(
     # Exact pre-match team/opponent feature templates per (match_id, team).
     team_opp_cols = [
         c for c in gw_played.columns
-        if c.startswith(("team_", "opp_", "manager_raw_", "manager_emb_"))
-        or c in ("manager_prior_games",)
+        if c.startswith(("team_", "opp_", "adj_team_", "adj_opp_", "manager_raw_", "manager_emb_"))
+        or c in ("manager_prior_games", "match_ease_att")
     ]
     team_templates = (
         gw_played.drop_duplicates(["match_id", "team"])

@@ -48,6 +48,15 @@ class GoalsModel(BaseModel):
         # Form trends (short-term vs medium-term momentum)
         'xg_trend', 'npxg_trend', 'goals_trend',
 
+        # Opponent+venue schedule-adjusted (Poisson MLE) player & team rates
+        'adj_xg_per90_roll3', 'adj_xg_per90_roll5', 'adj_xg_per90_roll10',
+        'adj_npxg_per90_roll3', 'adj_npxg_per90_roll5', 'adj_npxg_per90_roll10',
+        'adj_goals_per90_roll5', 'adj_goals_per90_roll10',
+        'adj_xg_trend', 'adj_npxg_trend',
+        'player_sos_att_roll3', 'player_sos_att_roll5', 'player_sos_att_roll10',
+        'adj_team_xg_roll5', 'adj_team_xg_roll10',
+        'adj_opp_xga_roll5', 'adj_opp_xga_roll10',
+
         # xG over/underperformance (finishing quality / regression signal)
         'xg_overperformance_roll10', 'lifetime_xg_overperformance',
         'npxg_overperformance_roll10', 'lifetime_npxg_overperformance',

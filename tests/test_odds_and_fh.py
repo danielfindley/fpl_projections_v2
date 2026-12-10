@@ -197,3 +197,107 @@ def test_solve_and_score_free_hit_autosub_and_vice_captain():
     assert res2["autosubs"] == 1
     # XI: 6 + 6 + 2 + 8 + 12 + 2 + 2 + 2 + 5 + 2 + B2(6) = 53; + Cap(8) = 61
     assert res2["total_points"] == 61.0
+
+
+def test_poisson_mle_schedule_adjusted_features_are_causal_and_penalize_soft_schedules():
+    from src.features import compute_rolling_features
+    from src.models.clean_sheet import CleanSheetModel
+
+    # 3 clubs: Fortress (concedes 0.2 xG), Leaky (concedes 3.0 xG), MidA, MidB.
+    # GW1-6 establish Fortress's elite defense and Leaky's weak defense.
+    # GW7-9: Player_Easy (MidA) plays Leaky 3x at home and scores 0.5 xG/game;
+    #        Player_Hard (MidB) plays Fortress 3x away and also scores 0.5 xG/game.
+    rows = []
+    mid = 1000
+    base_date = pd.Timestamp("2024-08-17T14:00:00Z")
+
+    def add_match(gw, home, away, h_pid, a_pid, h_xg, a_xg, h_g, a_g):
+        nonlocal mid
+        mid += 1
+        dt = base_date + pd.Timedelta(days=7 * (gw - 1))
+        for team, opp, ih, pid, xg, g in [
+            (home, away, 1, h_pid, h_xg, h_g),
+            (away, home, 0, a_pid, a_xg, a_g),
+        ]:
+            rows.append({
+                "match_id": mid,
+                "season": "2024/2025",
+                "gameweek": gw,
+                "match_date": dt,
+                "player_id": pid,
+                "player_name": f"P{pid}",
+                "team": team,
+                "opponent": opp,
+                "is_home": ih,
+                "position": 3,
+                "minutes": 90,
+                "goals": g,
+                "assists": 0,
+                "xg": xg,
+                "npxg": xg,
+                "xa": 0.2,
+                "shots": 3,
+                "key_passes": 1,
+                "own_goal": 0,
+                "yellow_cards": 0,
+                "red_cards": 0,
+                "saves": 0,
+                "tackles": 1,
+                "interceptions": 1,
+                "clearances": 1,
+                "blocks": 0,
+                "recoveries": 2,
+                "fouls_committed": 1,
+                "touches": 40,
+                "accurate_passes": 25,
+                "passes_attempted": 30,
+                "shots_on_target": 1,
+            })
+
+    # GW1-6: Fortress beats Leaky 3-0 every week; MidA vs MidB 1-1
+    for gw in range(1, 7):
+        add_match(gw, "Fortress", "Leaky", 1, 2, 3.0, 0.2, 3, 0)
+        add_match(gw, "MidA", "MidB", 3, 4, 1.2, 1.2, 1, 1)
+
+    # GW7-9: MidA (pid=3) gets 0.5 xG/game at home vs Leaky; MidB (pid=4) gets 0.5 xG/game away vs Fortress
+    for gw in range(7, 10):
+        add_match(gw, "MidA", "Leaky", 3, 2, 0.5, 0.5, 1, 0)
+        add_match(gw, "Fortress", "MidB", 1, 4, 2.0, 0.5, 2, 1)
+
+    # GW10: MidA plays MidB (evaluation row reading GW7-9 history!)
+    add_match(10, "MidA", "MidB", 3, 4, 1.0, 1.0, 1, 1)
+
+    df_raw = pd.DataFrame(rows)
+    feat = compute_rolling_features(df_raw.copy(), verbose=False)
+
+    # Strict causality check: mutate GW10 outcomes heavily and verify GW1-9 adjusted features are bit-identical
+    df_mut = df_raw.copy()
+    df_mut.loc[df_mut["gameweek"] == 10, ["goals", "xg", "npxg"]] = 9.0
+    feat_mut = compute_rolling_features(df_mut, verbose=False)
+    check_cols = [
+        "adj_xg_per90_roll3", "adj_npxg_per90_roll3", "adj_xa_per90_roll3",
+        "player_sos_att_roll3", "adj_team_xg_roll5", "adj_team_xga_roll5",
+        "adj_opp_xga_roll5", "adj_xg_trend",
+    ]
+    pre = feat["gameweek"] <= 9
+    for col in check_cols:
+        assert np.allclose(
+            feat.loc[pre, col].to_numpy(float),
+            feat_mut.loc[pre, col].to_numpy(float),
+            equal_nan=True,
+        ), f"Leakage detected in {col}"
+
+    # At GW10, both pid=3 and pid=4 had IDENTICAL raw 0.50 xG/90 over GW7-9,
+    # but pid=3 faced Leaky at home (easy!) while pid=4 faced Fortress away (hard!).
+    r_easy = feat[(feat["gameweek"] == 10) & (feat["player_id"] == 3)].iloc[0]
+    r_hard = feat[(feat["gameweek"] == 10) & (feat["player_id"] == 4)].iloc[0]
+    assert np.isclose(r_easy["xg_per90_roll3"], r_hard["xg_per90_roll3"], atol=1e-6)
+    assert r_easy["player_sos_att_roll3"] > 1.15
+    assert r_hard["player_sos_att_roll3"] < 0.85
+    assert r_hard["adj_xg_per90_roll3"] > r_easy["adj_xg_per90_roll3"] * 1.4
+
+    # CleanSheetModel team features also populate schedule-adjusted rolls and excess tokens
+    teams = CleanSheetModel().prepare_team_features(df_raw)
+    for col in ("adj_team_xga_roll5", "adj_opp_xg_roll5", "team_xg_excess", "team_xga_excess"):
+        assert col in teams.columns
+        assert teams[col].notna().any()

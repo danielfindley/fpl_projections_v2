@@ -137,17 +137,19 @@ def prior_stat(frame, group, source, window=None, aggregation='mean', min_period
     return result
 
 
-def prior_exposure_rate(frame, group, source, window, cap=None, min_periods=1):
-    """Per-90 rate from pooled prior exposure: 90 * sum(stat) / sum(minutes).
+def prior_exposure_rate(frame, group, source, window, cap=None, min_periods=1,
+                        exposure_col='minutes'):
+    """Per-90 rate from pooled prior exposure: 90 * sum(stat) / sum(exposure).
 
     Averaging match-level per-90 values lets a short cameo carry the same weight as
-    a full match. This keeps the same deadline-aware observation window as
-    ``prior_stat`` while weighting every action by the minutes that produced it.
+    a full match. Passing ``exposure_col`` scaled by pre-match opponent+venue ease
+    yields the exact Poisson MLE schedule-adjusted per-90 rate without amplifying
+    single-match noise.
     """
     if not {'match_date', 'forecast_time', 'result_time'} <= set(frame.columns):
         frame = chronological_frame(frame)
     groups = [group] if isinstance(group, str) else list(group)
-    columns = list(dict.fromkeys(groups + [source, 'minutes', 'result_time', 'forecast_time']))
+    columns = list(dict.fromkeys(groups + [source, exposure_col, 'result_time', 'forecast_time']))
     working = frame[columns]
     result = pd.Series(np.nan, index=working.index, dtype=float)
     for _, part in working.groupby(group, sort=False):
@@ -155,9 +157,9 @@ def prior_exposure_rate(frame, group, source, window, cap=None, min_periods=1):
         raw_values = pd.to_numeric(ordered[source], errors='coerce')
         valid = raw_values.notna()
         values = raw_values.where(valid)
-        minutes = pd.to_numeric(ordered['minutes'], errors='coerce').clip(lower=0).where(valid)
+        exposure = pd.to_numeric(ordered[exposure_col], errors='coerce').clip(lower=0).where(valid)
         numerator = values.rolling(window, min_periods=min_periods).sum()
-        denominator = minutes.rolling(window, min_periods=min_periods).sum()
+        denominator = exposure.rolling(window, min_periods=min_periods).sum()
         rate = 90 * numerator / denominator.replace(0, np.nan)
         times = ordered['result_time'].astype('int64').to_numpy()
         cutoffs = part['forecast_time'].astype('int64').to_numpy()
@@ -167,6 +169,146 @@ def prior_exposure_rate(frame, group, source, window, cap=None, min_periods=1):
     if cap is not None:
         result = result.clip(upper=cap)
     return result
+
+
+def compute_causal_team_elo(team_match: pd.DataFrame, promoted_pairs: set,
+                            prior_min: float = 0.3, prior_max: float = 4.0) -> pd.DataFrame:
+    """Strictly causal opponent-adjusted log-Poisson attack/defense ratings.
+
+    Every row sees only matches whose ``result_time`` precedes that row's
+    ``forecast_time``. Goals and xGA update both the defending side's conceded
+    rating (``elo_team_def``) and the attacking opponent's scoring rating
+    (``elo_opp_att``), with season-break regression and promoted-club priors.
+    """
+    mu0 = float(np.log(1.36))
+    home_att_shift, away_att_shift = 0.16, -0.11
+    lr_g, lr_xg, decay = 0.035, 0.065, 0.992
+    offseason_keep = 0.72
+    prom_att, prom_def = -0.22, 0.20
+    cap = 0.85
+
+    out = team_match.copy()
+    n = len(out)
+    elo_team_att = np.zeros(n, dtype=float)
+    elo_team_def = np.zeros(n, dtype=float)
+    elo_opp_att = np.zeros(n, dtype=float)
+    elo_opp_def = np.zeros(n, dtype=float)
+    elo_lambda = np.full(n, 1.36, dtype=float)
+    elo_team_xg_hat = np.full(n, 1.36, dtype=float)
+    elo_recent5_opp_def = np.zeros(n, dtype=float)
+    elo_recent5_opp_att = np.zeros(n, dtype=float)
+
+    is_pred = (out['_is_prediction'].fillna(False).astype(bool)
+               if '_is_prediction' in out.columns
+               else pd.Series(False, index=out.index))
+    obs_mask = (~is_pred) & out['goals_conceded'].notna()
+    obs = out.loc[obs_mask, [
+        'match_id', 'season', 'team_norm', 'opponent_norm', 'is_home',
+        'result_time', 'goals_conceded', 'xga'
+    ]].sort_values(['result_time', 'match_id', 'team_norm'], kind='stable')
+
+    obs_times = pd.to_datetime(obs['result_time'], utc=True).astype('int64').to_numpy()
+    obs_records = list(obs.itertuples(index=False))
+
+    att, dfn = {}, {}
+    hist_opp_def, hist_opp_att = {}, {}
+    seen_seasons = set()
+
+    def _ensure(club, season):
+        if club not in att:
+            if (club, season) in promoted_pairs:
+                att[club], dfn[club] = prom_att, prom_def
+            else:
+                att[club], dfn[club] = 0.0, 0.0
+
+    def _advance_season(season):
+        if pd.isna(season) or season in seen_seasons:
+            return
+        if seen_seasons:
+            for k in list(att):
+                att[k] *= offseason_keep
+                dfn[k] *= offseason_keep
+            for club, s in promoted_pairs:
+                if s == season:
+                    att[club], dfn[club] = prom_att, prom_def
+        seen_seasons.add(season)
+
+    ft_all = pd.to_datetime(out['forecast_time'], utc=True).astype('int64').to_numpy()
+    order = np.argsort(ft_all, kind='mergesort')
+    p, n_obs = 0, len(obs_records)
+
+    i = 0
+    while i < n:
+        ft = ft_all[order[i]]
+        while p < n_obs and obs_times[p] < ft:
+            t_batch = obs_times[p]
+            batch = []
+            while p < n_obs and obs_times[p] == t_batch:
+                batch.append(obs_records[p])
+                p += 1
+            for r in batch:
+                _advance_season(r.season)
+                _ensure(r.team_norm, r.season)
+                _ensure(r.opponent_norm, r.season)
+            delta_att, delta_dfn = {}, {}
+            opp_snap = {}
+            for r in batch:
+                t, o, h = r.team_norm, r.opponent_norm, int(r.is_home)
+                opp_snap[(t, o)] = (dfn[o], att[o])
+                v_shift = away_att_shift if h == 1 else home_att_shift
+                lam_hat = float(np.clip(np.exp(mu0 + v_shift + att[o] + dfn[t]),
+                                        prior_min, prior_max))
+                ga = float(np.clip(r.goals_conceded, 0.0, 6.0))
+                xga_val = float(np.clip(r.xga, 0.0, 5.0)) if pd.notna(r.xga) else ga
+                step = lr_g * (ga - lam_hat) + lr_xg * (xga_val - lam_hat)
+                delta_att[o] = delta_att.get(o, 0.0) + step
+                delta_dfn[t] = delta_dfn.get(t, 0.0) + step
+            for (t, o), (od, oa) in opp_snap.items():
+                hist_opp_def.setdefault(t, []).append(od)
+                hist_opp_att.setdefault(t, []).append(oa)
+            for k, dv in delta_att.items():
+                att[k] = float(np.clip(att[k] * decay + dv, -cap, cap))
+            for k, dv in delta_dfn.items():
+                dfn[k] = float(np.clip(dfn[k] * decay + dv, -cap, cap))
+
+        j = i
+        while j < n and ft_all[order[j]] == ft:
+            idx = order[j]
+            season = out['season'].iat[idx]
+            t = out['team_norm'].iat[idx]
+            o = out['opponent_norm'].iat[idx]
+            h = int(out['is_home'].iat[idx])
+            _advance_season(season)
+            _ensure(t, season)
+            _ensure(o, season)
+            elo_team_att[idx] = att[t]
+            elo_team_def[idx] = dfn[t]
+            elo_opp_att[idx] = att[o]
+            elo_opp_def[idx] = dfn[o]
+            v_shift = away_att_shift if h == 1 else home_att_shift
+            v_shift_for = home_att_shift if h == 1 else away_att_shift
+            elo_lambda[idx] = float(np.clip(
+                np.exp(mu0 + v_shift + att[o] + dfn[t]), prior_min, prior_max))
+            elo_team_xg_hat[idx] = float(np.clip(
+                np.exp(mu0 + v_shift_for + att[t] + dfn[o]), prior_min, prior_max))
+            hd = hist_opp_def.get(t)
+            ha = hist_opp_att.get(t)
+            if hd:
+                elo_recent5_opp_def[idx] = float(np.mean(hd[-5:]))
+            if ha:
+                elo_recent5_opp_att[idx] = float(np.mean(ha[-5:]))
+            j += 1
+        i = j
+
+    out['elo_team_att'] = elo_team_att
+    out['elo_team_def'] = elo_team_def
+    out['elo_opp_att'] = elo_opp_att
+    out['elo_opp_def'] = elo_opp_def
+    out['elo_lambda'] = elo_lambda
+    out['elo_team_xg_hat'] = elo_team_xg_hat
+    out['elo_recent5_opp_def'] = elo_recent5_opp_def
+    out['elo_recent5_opp_att'] = elo_recent5_opp_att
+    return out
 
 
 class ManagerFeatureMixin:
@@ -1115,9 +1257,15 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
         df['opponent_norm'] = df['opponent'].apply(normalize_name)
 
         # Get goals conceded by each team (= opponent's goals + this team's own goals)
-        match_results = df.groupby(['team_norm', 'opponent_norm', 'season', 'gameweek', 'match_id']).agg({
-            'goals': 'sum', 'xg': 'sum', 'own_goal': 'sum', 'team': 'first', 'opponent': 'first'
-        }).reset_index()
+        agg_spec = {
+            'goals': 'sum', 'xg': 'sum', 'own_goal': 'sum',
+            'team': 'first', 'opponent': 'first', 'is_home': 'first',
+        }
+        if '_synthetic' in df.columns:
+            agg_spec['_synthetic'] = 'max'
+        match_results = df.groupby(['team_norm', 'opponent_norm', 'season', 'gameweek', 'match_id']).agg(
+            agg_spec
+        ).reset_index()
 
         # Swap to get what the opponent scored against this team
         # After swap: team_norm becomes what was opponent_norm, so we get each team's conceded stats
@@ -1128,6 +1276,7 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
             'xg': 'xga',
             'own_goal': 'opp_own_goals',
         })
+        team_conceded['is_home'] = 1 - pd.to_numeric(team_conceded['is_home'], errors='coerce').fillna(0).astype(int)
 
         # Goals conceded = opponent's player goals + this team's own goals
         # own goals by this team are in the original (pre-swap) match_results
@@ -1139,7 +1288,38 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
         team_conceded['self_own_goals'] = team_conceded['self_own_goals'].fillna(0)
         team_conceded['goals_conceded'] = team_conceded['opp_goals'] + team_conceded['self_own_goals']
         team_conceded = team_conceded.merge(timing, on='match_id', validate='many_to_one')
-        team_conceded = team_conceded.sort_values(['team_norm', 'match_date'])
+        team_conceded = team_conceded.sort_values(['team_norm', 'match_date']).reset_index(drop=True)
+
+        # Strictly causal opponent-adjusted ratings + schedule-ease factors per match
+        _promoted_elo = promoted_team_seasons(df)
+        tc_elo_in = team_conceded.assign(
+            opponent_norm=team_conceded['opponent_temp_norm'],
+            _is_prediction=(team_conceded['_synthetic'].fillna(False).astype(bool)
+                            if '_synthetic' in team_conceded.columns else False),
+        )
+        tc_elo = compute_causal_team_elo(tc_elo_in, _promoted_elo)
+        h_tc = np.where(tc_elo['is_home'].to_numpy(int) == 1, 1.0, -1.0)
+        tc_elo['_ease_concede'] = np.clip(np.exp(tc_elo['elo_opp_att'].to_numpy(float) - 0.11 * h_tc), 0.60, 1.65)
+        tc_elo['_ease_att'] = np.clip(np.exp(tc_elo['elo_opp_def'].to_numpy(float) + 0.11 * h_tc), 0.60, 1.65)
+        # Attach own team's match xG onto tc_elo while preserving exact row order/index
+        own_xg_map = (
+            match_results.drop_duplicates(['team_norm', 'opponent_norm', 'season', 'gameweek', 'match_id'])
+            .set_index(['team_norm', 'opponent_norm', 'season', 'gameweek', 'match_id'])['xg']
+        )
+        tc_keys = pd.MultiIndex.from_arrays([
+            tc_elo['team_norm'], tc_elo['opponent_temp_norm'],
+            tc_elo['season'], tc_elo['gameweek'], tc_elo['match_id'],
+        ])
+        tc_elo['_own_team_xg'] = own_xg_map.reindex(tc_keys).to_numpy(float)
+        for w in (5, 10):
+            mp = min(TEAM_ROLL_MIN_PERIODS, w)
+            xga_s = prior_stat(tc_elo, 'team_norm', 'xga', w, 'sum', mp)
+            ec_s = prior_stat(tc_elo, 'team_norm', '_ease_concede', w, 'sum', mp)
+            team_conceded[f'adj_team_xga_roll{w}'] = (xga_s / ec_s.replace(0, np.nan)).to_numpy(float)
+            xg_s = prior_stat(tc_elo, 'team_norm', '_own_team_xg', w, 'sum', mp)
+            ea_s = prior_stat(tc_elo, 'team_norm', '_ease_att', w, 'sum', mp)
+            team_conceded[f'adj_team_xg_roll{w}'] = (xg_s / ea_s.replace(0, np.nan)).to_numpy(float)
+        team_conceded['match_ease_att'] = tc_elo['_ease_att'].to_numpy(float)
 
         # Rolling goals conceded and xGA (multiple windows for different time horizons)
         for window in ROLLING_WINDOWS_LONG:
@@ -1151,10 +1331,13 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
         for window in ROLLING_WINDOWS_LONG:
             team_conceded[f'team_cs_rate_roll{window}'] = prior_stat(team_conceded, 'team_norm', 'clean_sheet', window, 'mean', min(TEAM_ROLL_MIN_PERIODS, window))
 
-        # Merge team defensive stats (dynamic column selection)
+        # Merge team defensive & schedule-adjusted stats (dynamic column selection)
         # Deduplicate per (team, season, gameweek) to avoid cartesian for DGW teams
         team_def_cols = [c for c in team_conceded.columns
-                        if any(c.startswith(p) for p in ['team_conceded_roll', 'team_xga_roll', 'team_cs_rate_roll'])]
+                        if any(c.startswith(p) for p in [
+                            'team_conceded_roll', 'team_xga_roll', 'team_cs_rate_roll',
+                            'adj_team_xga_roll', 'adj_team_xg_roll',
+                        ]) or c == 'match_ease_att']
         team_conceded_dedup = team_conceded[['team_norm', 'season', 'gameweek', 'match_id'] + team_def_cols].drop_duplicates(
             subset=['team_norm', 'season', 'gameweek', 'match_id'], keep='first'
         )
@@ -1162,6 +1345,23 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
             team_conceded_dedup,
             on=['team_norm', 'season', 'gameweek', 'match_id'], how='left'
         )
+        df['match_ease_att'] = df['match_ease_att'].fillna(1.0)
+
+        # Player-level exact Poisson-MLE schedule-adjusted per-90 rates & recent SOS
+        df['_eff_min_att'] = pd.to_numeric(df['minutes'], errors='coerce').clip(lower=0) * df['match_ease_att']
+        for window in (3, 5, 10):
+            df[f'adj_xg_per90_roll{window}'] = prior_exposure_rate(
+                df, 'player_id', 'xg', window, cap=PER90_CAPS['xg_per90'], exposure_col='_eff_min_att')
+            df[f'adj_npxg_per90_roll{window}'] = prior_exposure_rate(
+                df, 'player_id', 'npxg', window, cap=PER90_CAPS['npxg_per90'], exposure_col='_eff_min_att')
+            df[f'adj_xa_per90_roll{window}'] = prior_exposure_rate(
+                df, 'player_id', 'xa', window, cap=PER90_CAPS['xa_per90'], exposure_col='_eff_min_att')
+            df[f'adj_goals_per90_roll{window}'] = prior_exposure_rate(
+                df, 'player_id', 'goals', window, cap=PER90_CAPS['goals_per90'], exposure_col='_eff_min_att')
+            df[f'player_sos_att_roll{window}'] = (
+                prior_exposure_rate(df, 'player_id', '_eff_min_att', window, exposure_col='minutes') / 90.0
+            )
+        df = df.drop(columns=['_eff_min_att'], errors='ignore')
 
     # =========================================================================
     # OPPONENT ROLLING STATS (Offensive + Defensive)
@@ -1191,19 +1391,24 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
             on=['opponent_norm', 'season', 'gameweek', 'match_id'], how='left'
         )
 
-        # Opponent's defensive weakness (goals they concede = xGA) + CS rate
+        # Opponent's defensive weakness (goals they concede = xGA) + CS rate + schedule-adjusted rolls
         opp_def_roll_cols = [c for c in team_conceded.columns
-                           if any(c.startswith(p) for p in ['team_conceded_roll', 'team_xga_roll', 'team_cs_rate_roll'])]
+                           if any(c.startswith(p) for p in [
+                               'team_conceded_roll', 'team_xga_roll', 'team_cs_rate_roll',
+                               'adj_team_xga_roll', 'adj_team_xg_roll',
+                           ])]
         opp_defense = team_conceded[['team_norm', 'season', 'gameweek', 'match_id'] + opp_def_roll_cols].copy()
         rename_map = {'team_norm': 'opponent_norm'}
         for col in opp_def_roll_cols:
-            new_name = (col.replace('team_conceded_', 'opp_conceded_')
+            new_name = (col.replace('adj_team_xga_', 'adj_opp_xga_')
+                           .replace('adj_team_xg_', 'adj_opp_xg_')
+                           .replace('team_conceded_', 'opp_conceded_')
                            .replace('team_xga_', 'opp_xga_')
                            .replace('team_cs_rate_', 'opp_cs_rate_'))
             rename_map[col] = new_name
         opp_defense = opp_defense.rename(columns=rename_map)
 
-        opp_def_merged_cols = [c for c in opp_defense.columns if c.startswith('opp_')]
+        opp_def_merged_cols = [c for c in opp_defense.columns if c.startswith(('opp_', 'adj_opp_'))]
         opp_defense_dedup = opp_defense[['opponent_norm', 'season', 'gameweek', 'match_id'] + opp_def_merged_cols].drop_duplicates(
             subset=['opponent_norm', 'season', 'gameweek', 'match_id'], keep='first'
         )
@@ -1244,9 +1449,9 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
 
         _cold = df['_cold'].fillna(False).astype(bool)
         _opp_cold = df['_opp_cold'].fillna(False).astype(bool)
-        for _c in [c for c in df.columns if c.startswith('team_') and '_roll' in c]:
+        for _c in [c for c in df.columns if c.startswith(('team_', 'adj_team_')) and '_roll' in c]:
             df.loc[_cold, _c] = np.nan
-        for _c in [c for c in df.columns if c.startswith('opp_') and '_roll' in c]:
+        for _c in [c for c in df.columns if c.startswith(('opp_', 'adj_opp_')) and '_roll' in c]:
             df.loc[_opp_cold, _c] = np.nan
         df = df.drop(columns=['_cold', '_opp_cold'], errors='ignore')
 
@@ -1265,8 +1470,8 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
             cur_teams = set(df.loc[df['season'] == cur_s, 'team_norm'].unique())
             promoted_pairs |= {(t, cur_s) for t in cur_teams - prev_teams}
 
-        team_roll_prior_cols = [c for c in df.columns if c.startswith('team_') and '_roll' in c]
-        opp_roll_cols = [c for c in df.columns if c.startswith('opp_') and '_roll' in c]
+        team_roll_prior_cols = [c for c in df.columns if c.startswith(('team_', 'adj_team_')) and '_roll' in c]
+        opp_roll_cols = [c for c in df.columns if c.startswith(('opp_', 'adj_opp_')) and '_roll' in c]
 
         if team_roll_prior_cols:
             is_promoted_row = pd.Series(list(zip(df['team_norm'], df['season'])), index=df.index).isin(promoted_pairs)
@@ -1276,7 +1481,9 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
                 season_mask = df['season'].eq(season)
                 prior = {c: cohort[c].mean() for c in team_roll_prior_cols}
                 for c in team_roll_prior_cols + opp_roll_cols:
-                    team_c = (c.replace('opp_conceded_', 'team_conceded_')
+                    team_c = (c.replace('adj_opp_xga_', 'adj_team_xga_')
+                               .replace('adj_opp_xg_', 'adj_team_xg_')
+                               .replace('opp_conceded_', 'team_conceded_')
                                .replace('opp_xga_', 'team_xga_').replace('opp_cs_rate_', 'team_cs_rate_')
                                .replace('opp_goals_', 'team_goals_').replace('opp_xg_', 'team_xg_'))
                     value = prior.get(team_c, np.nan)
@@ -1293,6 +1500,9 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
 
     df['xg_trend'] = df['xg_per90_roll3'] - df['xg_per90_roll10']
     df['npxg_trend'] = df['npxg_per90_roll3'] - df['npxg_per90_roll10']
+    if 'adj_xg_per90_roll3' in df.columns and 'adj_xg_per90_roll10' in df.columns:
+        df['adj_xg_trend'] = df['adj_xg_per90_roll3'] - df['adj_xg_per90_roll10']
+        df['adj_npxg_trend'] = df['adj_npxg_per90_roll3'] - df['adj_npxg_per90_roll10']
     df['goals_trend'] = df['goals_per90_roll3'] - df['goals_per90_roll10']
     df['xa_trend'] = df['xa_per90_roll3'] - df['xa_per90_roll10']
     df['assists_trend'] = df['assists_per90_roll3'] - df['assists_per90_roll10']
@@ -1351,6 +1561,10 @@ def compute_rolling_features(df: pd.DataFrame, verbose: bool = True) -> pd.DataF
     # =========================================================================
 
     df = df.drop(columns=['was_starter', 'was_full_90'], errors='ignore')
+
+    # Neutral schedule default (1.0) for cold-start SOS rows before generic 0-fill
+    for col in [c for c in df.columns if c.startswith('player_sos_')]:
+        df[col] = df[col].fillna(1.0)
 
     # Fill NaN in rolling/derived columns
     rolling_cols = [c for c in df.columns if 'roll' in c or 'lifetime' in c or 'last_' in c

@@ -1,7 +1,8 @@
 """Goals Against model (team-level) - predicts expected goals conceded per match.
 Uses Poisson distribution to derive clean sheet probability and 2+ conceded probability.
 """
-from ..features import ManagerFeatureMixin, chronological_frame, prior_stat
+from ..features import (ManagerFeatureMixin, chronological_frame,
+                        compute_causal_team_elo, prior_stat)
 import pandas as pd
 import numpy as np
 import xgboost as xgb
@@ -34,6 +35,7 @@ class CleanSheetModel(ManagerFeatureMixin):
 
         # Team defensive history
         'team_xga_roll1', 'team_xga_roll2', 'team_xga_roll3', 'team_xga_roll5', 'team_xga_roll7', 'team_xga_roll10', 'team_xga_roll30',
+        'adj_team_xga_roll5', 'adj_team_xga_roll10',
         'team_conceded_roll1', 'team_conceded_roll2', 'team_conceded_roll3', 'team_conceded_roll5', 'team_conceded_roll7', 'team_conceded_roll10', 'team_conceded_roll30',
         'team_cs_roll1', 'team_cs_roll2', 'team_cs_roll3', 'team_cs_roll5', 'team_cs_roll7', 'team_cs_roll10', 'team_cs_roll30',
         'team_xga_ewm',
@@ -55,6 +57,7 @@ class CleanSheetModel(ManagerFeatureMixin):
 
         # Opponent attacking quality
         'opp_xg_roll1', 'opp_xg_roll2', 'opp_xg_roll3', 'opp_xg_roll5', 'opp_xg_roll7', 'opp_xg_roll10',
+        'adj_opp_xg_roll5', 'adj_opp_xg_roll10',
         'opp_key_passes_roll1', 'opp_key_passes_roll2', 'opp_key_passes_roll3', 'opp_key_passes_roll5', 'opp_key_passes_roll7', 'opp_key_passes_roll10',
         'opp_shots_ot_roll1', 'opp_shots_ot_roll2', 'opp_shots_ot_roll3', 'opp_shots_ot_roll5', 'opp_shots_ot_roll7', 'opp_shots_ot_roll10',
 
@@ -709,140 +712,48 @@ class CleanSheetModel(ManagerFeatureMixin):
     @classmethod
     def _add_opponent_adjusted_ratings(cls, team_match: pd.DataFrame,
                                        promoted_pairs: set) -> pd.DataFrame:
-        """Strictly causal opponent-adjusted log-Poisson attack/defense ratings.
+        """Strictly causal opponent-adjusted ratings, excess tokens, and MLE rolls."""
+        out = compute_causal_team_elo(
+            team_match,
+            promoted_pairs,
+            prior_min=cls.PRIOR_LAMBDA_MIN,
+            prior_max=cls.PRIOR_LAMBDA_MAX,
+        )
+        # Per-match over/under-performance vs pre-match Elo expectation (for TEAM_TOKENS)
+        out['team_xg_excess'] = (
+            pd.to_numeric(out.get('xg', np.nan), errors='coerce') - out['elo_team_xg_hat']
+        )
+        out['team_xga_excess'] = (
+            pd.to_numeric(out.get('xga', np.nan), errors='coerce') - out['elo_lambda']
+        )
 
-        Every row sees only matches whose ``result_time`` precedes that row's
-        ``forecast_time``. Goals and xGA update both the defending side's
-        conceded rating (``elo_team_def``) and the attacking opponent's
-        scoring rating (``elo_opp_att``), with season-break regression and
-        promoted-club priors. Also records each club's mean opponent defense
-        and attack ratings over its last 5 completed matches so downstream
-        models can separate true form from soft schedules.
-        """
-        mu0 = float(np.log(1.36))
-        home_att_shift, away_att_shift = 0.16, -0.11
-        lr_g, lr_xg, decay = 0.035, 0.065, 0.992
-        offseason_keep = 0.72
-        prom_att, prom_def = -0.22, 0.20
-        cap = 0.85
+        # Schedule-adjusted (Poisson MLE) team xGA and opponent attacking xG rolls
+        h_sign = np.where(pd.to_numeric(out['is_home'], errors='coerce').fillna(0).astype(int) == 1, 1.0, -1.0)
+        out['_ease_concede'] = np.clip(np.exp(out['elo_opp_att'].to_numpy(float) - 0.11 * h_sign), 0.60, 1.65)
+        out['_ease_score'] = np.clip(np.exp(out['elo_opp_def'].to_numpy(float) + 0.11 * h_sign), 0.60, 1.65)
+        for w in (5, 10):
+            mp = min(TEAM_ROLL_MIN_PERIODS, w)
+            xga_s = prior_stat(out, 'team_norm', 'xga', w, 'sum', mp)
+            ec_s = prior_stat(out, 'team_norm', '_ease_concede', w, 'sum', mp)
+            out[f'adj_team_xga_roll{w}'] = (xga_s / ec_s.replace(0, np.nan)).fillna(out.get(f'team_xga_roll{w}', 1.36))
+            xg_s = prior_stat(out, 'team_norm', 'xg', w, 'sum', mp)
+            es_s = prior_stat(out, 'team_norm', '_ease_score', w, 'sum', mp)
+            out[f'_adj_own_xg_roll{w}'] = (xg_s / es_s.replace(0, np.nan))
 
-        out = team_match.copy()
-        n = len(out)
-        elo_team_att = np.zeros(n, dtype=float)
-        elo_team_def = np.zeros(n, dtype=float)
-        elo_opp_att = np.zeros(n, dtype=float)
-        elo_opp_def = np.zeros(n, dtype=float)
-        elo_lambda = np.full(n, 1.36, dtype=float)
-        elo_recent5_opp_def = np.zeros(n, dtype=float)
-        elo_recent5_opp_att = np.zeros(n, dtype=float)
+        # Map opponent's schedule-adjusted attacking xG onto this defending row
+        opp_lk = (
+            out[['match_id', 'team_norm', '_adj_own_xg_roll5', '_adj_own_xg_roll10']]
+            .drop_duplicates(['match_id', 'team_norm'])
+            .set_index(['match_id', 'team_norm'])
+        )
+        opp_idx = pd.MultiIndex.from_arrays([out['match_id'], out['opponent_norm']])
+        for w in (5, 10):
+            out[f'adj_opp_xg_roll{w}'] = (
+                opp_lk[f'_adj_own_xg_roll{w}'].reindex(opp_idx).to_numpy(float)
+            )
+            out[f'adj_opp_xg_roll{w}'] = out[f'adj_opp_xg_roll{w}'].fillna(out.get(f'opp_xg_roll{w}', 1.36))
 
-        obs_mask = (~out['_is_prediction'].fillna(False).astype(bool)) & out['goals_conceded'].notna()
-        obs = out.loc[obs_mask, [
-            'match_id', 'season', 'team_norm', 'opponent_norm', 'is_home',
-            'result_time', 'goals_conceded', 'xga'
-        ]].sort_values(['result_time', 'match_id', 'team_norm'], kind='stable')
-
-        obs_times = pd.to_datetime(obs['result_time'], utc=True).astype('int64').to_numpy()
-        obs_records = list(obs.itertuples(index=False))
-
-        att, dfn = {}, {}
-        hist_opp_def, hist_opp_att = {}, {}
-        seen_seasons = set()
-
-        def _ensure(club, season):
-            if club not in att:
-                if (club, season) in promoted_pairs:
-                    att[club], dfn[club] = prom_att, prom_def
-                else:
-                    att[club], dfn[club] = 0.0, 0.0
-
-        def _advance_season(season):
-            if pd.isna(season) or season in seen_seasons:
-                return
-            if seen_seasons:
-                for k in list(att):
-                    att[k] *= offseason_keep
-                    dfn[k] *= offseason_keep
-                for club, s in promoted_pairs:
-                    if s == season:
-                        att[club], dfn[club] = prom_att, prom_def
-            seen_seasons.add(season)
-
-        ft_all = pd.to_datetime(out['forecast_time'], utc=True).astype('int64').to_numpy()
-        order = np.argsort(ft_all, kind='mergesort')
-        p, n_obs = 0, len(obs_records)
-
-        i = 0
-        while i < n:
-            ft = ft_all[order[i]]
-            # Ingest all completed results strictly prior to this forecast cutoff,
-            # batching simultaneous completions so both sides update symmetrically.
-            while p < n_obs and obs_times[p] < ft:
-                t_batch = obs_times[p]
-                batch = []
-                while p < n_obs and obs_times[p] == t_batch:
-                    batch.append(obs_records[p])
-                    p += 1
-                for r in batch:
-                    _advance_season(r.season)
-                    _ensure(r.team_norm, r.season)
-                    _ensure(r.opponent_norm, r.season)
-                delta_att, delta_dfn = {}, {}
-                opp_snap = {}
-                for r in batch:
-                    t, o, h = r.team_norm, r.opponent_norm, int(r.is_home)
-                    opp_snap[(t, o)] = (dfn[o], att[o])
-                    v_shift = away_att_shift if h == 1 else home_att_shift
-                    lam_hat = float(np.clip(np.exp(mu0 + v_shift + att[o] + dfn[t]),
-                                            cls.PRIOR_LAMBDA_MIN, cls.PRIOR_LAMBDA_MAX))
-                    ga = float(np.clip(r.goals_conceded, 0.0, 6.0))
-                    xga_val = float(np.clip(r.xga, 0.0, 5.0)) if pd.notna(r.xga) else ga
-                    step = lr_g * (ga - lam_hat) + lr_xg * (xga_val - lam_hat)
-                    delta_att[o] = delta_att.get(o, 0.0) + step
-                    delta_dfn[t] = delta_dfn.get(t, 0.0) + step
-                for (t, o), (od, oa) in opp_snap.items():
-                    hist_opp_def.setdefault(t, []).append(od)
-                    hist_opp_att.setdefault(t, []).append(oa)
-                for k, dv in delta_att.items():
-                    att[k] = float(np.clip(att[k] * decay + dv, -cap, cap))
-                for k, dv in delta_dfn.items():
-                    dfn[k] = float(np.clip(dfn[k] * decay + dv, -cap, cap))
-
-            # Score every row sharing this forecast deadline before advancing.
-            j = i
-            while j < n and ft_all[order[j]] == ft:
-                idx = order[j]
-                season = out['season'].iat[idx]
-                t = out['team_norm'].iat[idx]
-                o = out['opponent_norm'].iat[idx]
-                h = int(out['is_home'].iat[idx])
-                _advance_season(season)
-                _ensure(t, season)
-                _ensure(o, season)
-                elo_team_att[idx] = att[t]
-                elo_team_def[idx] = dfn[t]
-                elo_opp_att[idx] = att[o]
-                elo_opp_def[idx] = dfn[o]
-                v_shift = away_att_shift if h == 1 else home_att_shift
-                elo_lambda[idx] = float(np.clip(
-                    np.exp(mu0 + v_shift + att[o] + dfn[t]),
-                    cls.PRIOR_LAMBDA_MIN, cls.PRIOR_LAMBDA_MAX))
-                hd = hist_opp_def.get(t)
-                ha = hist_opp_att.get(t)
-                if hd:
-                    elo_recent5_opp_def[idx] = float(np.mean(hd[-5:]))
-                if ha:
-                    elo_recent5_opp_att[idx] = float(np.mean(ha[-5:]))
-                j += 1
-            i = j
-
-        out['elo_team_att'] = elo_team_att
-        out['elo_team_def'] = elo_team_def
-        out['elo_opp_att'] = elo_opp_att
-        out['elo_opp_def'] = elo_opp_def
-        out['elo_lambda'] = elo_lambda
-        out['elo_recent5_opp_def'] = elo_recent5_opp_def
-        out['elo_recent5_opp_att'] = elo_recent5_opp_att
+        out = out.drop(columns=['_ease_concede', '_ease_score', '_adj_own_xg_roll5', '_adj_own_xg_roll10'], errors='ignore')
         return out
 
     def _prepare_X(self, df: pd.DataFrame):
