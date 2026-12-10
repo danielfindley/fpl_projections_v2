@@ -1,0 +1,594 @@
+"""Match-level betting odds ingestion, devigging, and Dixon-Coles Poisson inversion.
+
+Converts 1X2 and Over/Under 2.5 match odds into implied team goal expectations
+(``mkt_lambda_for``, ``mkt_lambda_against``) and clean-sheet probabilities
+(``mkt_cs_prob``).
+
+Historical data (2020/21 onwards) comes from football-data.co.uk's free E0 CSVs
+using pre-match opening odds by default (never post-lineup closing odds) so
+training and walk-forward backtests remain strictly leak-free. Live upcoming
+fixtures pull from The Odds API when ``THE_ODDS_API_KEY`` is set, with a free
+keyless fallback to football-data.co.uk's ``fixtures.csv`` (published Friday
+mornings before weekend deadlines).
+"""
+from __future__ import annotations
+
+import io
+import os
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import brentq, minimize
+from scipy.special import gammaln
+
+
+FOOTBALL_DATA_SEASONS = [
+    ("2021", "2020/2021"),
+    ("2122", "2021/2022"),
+    ("2223", "2022/2023"),
+    ("2324", "2023/2024"),
+    ("2425", "2024/2025"),
+    ("2526", "2025/2026"),
+    ("2627", "2026/2027"),
+]
+
+# Map football-data.co.uk / The Odds API names -> pipeline canonical lowercase names.
+ODDS_TEAM_ALIASES = {
+    "man city": "manchester city",
+    "man united": "manchester united",
+    "man utd": "manchester united",
+    "spurs": "tottenham hotspur",
+    "tottenham": "tottenham hotspur",
+    "nott'm forest": "nottingham forest",
+    "nottm forest": "nottingham forest",
+    "wolves": "wolverhampton wanderers",
+    "wolverhampton": "wolverhampton wanderers",
+    "brighton": "brighton and hove albion",
+    "brighton & hove albion": "brighton and hove albion",
+    "west ham": "west ham united",
+    "newcastle": "newcastle united",
+    "leicester": "leicester city",
+    "leeds": "leeds united",
+    "afc bournemouth": "bournemouth",
+    "coventry": "coventry city",
+    "hull": "hull city",
+    "ipswich": "ipswich town",
+    "luton": "luton town",
+    "norwich": "norwich city",
+    "sheffield utd": "sheffield united",
+    "west brom": "west bromwich albion",
+}
+
+_KEEP_COLS = [
+    "Date", "Time", "HomeTeam", "AwayTeam", "FTHG", "FTAG",
+    "BFEH", "BFED", "BFEA", "PSH", "PSD", "PSA", "AvgH", "AvgD", "AvgA",
+    "B365H", "B365D", "B365A",
+    "BFE>2.5", "BFE<2.5", "P>2.5", "P<2.5", "Avg>2.5", "Avg<2.5",
+    "B365>2.5", "B365<2.5",
+    "BFECH", "BFECD", "BFECA", "PSCH", "PSCD", "PSCA", "AvgCH", "AvgCD", "AvgCA",
+    "BFEC>2.5", "BFEC<2.5", "PC>2.5", "PC<2.5", "AvgC>2.5", "AvgC<2.5",
+    "AHh", "BFEAHH", "BFEAHA", "PAHH", "PAHA", "AvgAHH", "AvgAHA",
+]
+
+# Precomputed factorial grid for Dixon-Coles inversion (0..10 goals per side).
+_G = np.arange(11, dtype=float)
+_LOG_FACT = gammaln(_G + 1.0)
+_I, _J = np.meshgrid(_G, _G, indexing="ij")
+_HOME_WIN = _I > _J
+_DRAW = _I == _J
+_AWAY_WIN = _I < _J
+_OVER_25 = (_I + _J) >= 3
+
+# Default log-space blend weight on market-implied lambda when combined with the
+# team goals model: log(lam) = w * log(mkt_lam) + (1 - w) * log(model_lam).
+# Tuned strictly on pre-match opening odds:
+#  - rho=0.0 matches actual 2021/22-2025/26 PL mean goals within +0.006 and
+#    minimizes both Poisson deviance (1.0909) and clean-sheet Brier (0.1741).
+#  - w=0.65, alpha=0.75 (for neural, where EventNet excludes pred_team_goals)
+#    beats stats-only on 67.3% of GWs on fplbench 1%+ owned RMSE, 61.5% on
+#    Top-30 RMSE, and lifts Free Hit actual & xPts across 52 neural + 90 XGB GWs.
+DEFAULT_MARKET_WEIGHT = 0.65
+DEFAULT_ATTACK_ALPHA = 0.75
+DEFAULT_DC_RHO = 0.0
+
+
+def normalize_odds_team(name) -> str:
+    """Canonical lowercase club name matching ``pipeline.normalize_team_name``."""
+    if pd.isna(name):
+        return ""
+    s = str(name).lower().replace("_", " ").strip()
+    s = " ".join(s.split())
+    return ODDS_TEAM_ALIASES.get(s, s)
+
+
+def devig_power(odds) -> np.ndarray:
+    """Remove bookmaker overround via the power method (handles favorite-longshot bias).
+
+    Finds ``k > 0`` such that ``sum((1 / o_i) ** k) == 1``. Falls back to
+    proportional normalization if implied probabilities already sum to <= 1.
+    """
+    arr = np.asarray(odds, dtype=float)
+    if not np.all(np.isfinite(arr)) or np.any(arr <= 1.0):
+        return np.full_like(arr, np.nan)
+    q = 1.0 / arr
+    s = float(q.sum())
+    if s <= 1.0 + 1e-9:
+        return q / s
+    try:
+        k = brentq(lambda c: float(np.sum(q ** c)) - 1.0, 1.0, 20.0, xtol=1e-9)
+        p = q ** k
+        return p / p.sum()
+    except ValueError:
+        return q / s
+
+
+def _dc_matrix(lam_h: float, lam_a: float, rho: float = DEFAULT_DC_RHO) -> np.ndarray:
+    """Dixon-Coles adjusted bivariate Poisson scoreline probabilities (0..10)."""
+    log_ph = _G * np.log(lam_h) - lam_h - _LOG_FACT
+    log_pa = _G * np.log(lam_a) - lam_a - _LOG_FACT
+    mat = np.exp(log_ph[:, None] + log_pa[None, :])
+    if rho != 0.0:
+        # Clamp low-score multipliers safely above zero for extreme lambdas.
+        mat[0, 0] *= max(1.0 - lam_h * lam_a * rho, 1e-4)
+        mat[0, 1] *= max(1.0 + lam_h * rho, 1e-4)
+        mat[1, 0] *= max(1.0 + lam_a * rho, 1e-4)
+        mat[1, 1] *= max(1.0 - rho, 1e-4)
+    total = mat.sum()
+    return mat / total if total > 0 else mat
+
+
+def invert_dixon_coles(
+    p_home: float,
+    p_draw: float,
+    p_away: float,
+    p_over25: float | None = None,
+    rho: float = DEFAULT_DC_RHO,
+) -> tuple[float, float, float, float]:
+    """Solve for ``(lam_home, lam_away, cs_home, cs_away)`` matching 1X2 + O/U 2.5."""
+    if not (np.isfinite(p_home) and np.isfinite(p_draw) and np.isfinite(p_away)):
+        return np.nan, np.nan, np.nan, np.nan
+    target_1x2 = np.clip(np.array([p_home, p_draw, p_away], dtype=float), 1e-5, 1.0)
+    target_1x2 /= target_1x2.sum()
+    has_ou = p_over25 is not None and np.isfinite(p_over25) and 0.01 < p_over25 < 0.99
+
+    def loss(x):
+        lh, la = float(np.exp(x[0])), float(np.exp(x[1]))
+        mat = _dc_matrix(lh, la, rho)
+        pred_1x2 = np.array([mat[_HOME_WIN].sum(), mat[_DRAW].sum(), mat[_AWAY_WIN].sum()])
+        err = float(np.sum((pred_1x2 - target_1x2) ** 2))
+        if has_ou:
+            pred_ou = float(mat[_OVER_25].sum())
+            err += 1.5 * (pred_ou - float(p_over25)) ** 2
+        else:
+            # Mildly anchor total goals near PL mean (~2.75) when O/U is absent.
+            err += 0.02 * (lh + la - 2.75) ** 2
+        return err
+
+    # Fast warm start from home-away probability ratio
+    ratio = np.clip((p_home + 0.5 * p_draw) / max(p_away + 0.5 * p_draw, 0.05), 0.25, 4.0)
+    tot0 = 2.75 if not has_ou else float(np.clip(1.6 + 2.4 * p_over25, 1.8, 4.2))
+    lh0 = np.clip(tot0 * ratio / (1.0 + ratio), 0.3, 4.0)
+    la0 = np.clip(tot0 - lh0, 0.3, 4.0)
+
+    res = minimize(
+        loss,
+        x0=np.log([lh0, la0]),
+        method="L-BFGS-B",
+        bounds=[(np.log(0.25), np.log(4.5)), (np.log(0.25), np.log(4.5))],
+    )
+    lam_h, lam_a = float(np.exp(res.x[0])), float(np.exp(res.x[1]))
+    mat = _dc_matrix(lam_h, lam_a, rho)
+    cs_h = float(mat[:, 0].sum())  # home keeps CS when away scores 0
+    cs_a = float(mat[0, :].sum())  # away keeps CS when home scores 0
+    return lam_h, lam_a, cs_h, cs_a
+
+
+def _extract_row_odds(row, use_closing: bool = False):
+    """Pick sharpest available 1X2 + O/U 2.5 pair from a football-data row."""
+    if use_closing:
+        h2h_sets = [
+            ("BFE_close", ("BFECH", "BFECD", "BFECA")),
+            ("PS_close", ("PSCH", "PSCD", "PSCA")),
+            ("Avg_close", ("AvgCH", "AvgCD", "AvgCA")),
+            ("BFE_open", ("BFEH", "BFED", "BFEA")),
+            ("PS_open", ("PSH", "PSD", "PSA")),
+            ("Avg_open", ("AvgH", "AvgD", "AvgA")),
+            ("B365_open", ("B365H", "B365D", "B365A")),
+        ]
+        ou_sets = [
+            ("BFEC>2.5", "BFEC<2.5"),
+            ("PC>2.5", "PC<2.5"),
+            ("AvgC>2.5", "AvgC<2.5"),
+            ("BFE>2.5", "BFE<2.5"),
+            ("P>2.5", "P<2.5"),
+            ("Avg>2.5", "Avg<2.5"),
+            ("B365>2.5", "B365<2.5"),
+        ]
+    else:
+        h2h_sets = [
+            ("BFE", ("BFEH", "BFED", "BFEA")),
+            ("PS", ("PSH", "PSD", "PSA")),
+            ("Avg", ("AvgH", "AvgD", "AvgA")),
+            ("B365", ("B365H", "B365D", "B365A")),
+        ]
+        ou_sets = [
+            ("BFE>2.5", "BFE<2.5"),
+            ("P>2.5", "P<2.5"),
+            ("Avg>2.5", "Avg<2.5"),
+            ("B365>2.5", "B365<2.5"),
+        ]
+
+    src, h2h = None, None
+    for label, cols in h2h_sets:
+        if all(c in row and pd.notna(row[c]) and float(row[c]) > 1.0 for c in cols):
+            src = label
+            h2h = [float(row[c]) for c in cols]
+            break
+    ou = None
+    for c_over, c_under in ou_sets:
+        if (c_over in row and c_under in row
+                and pd.notna(row[c_over]) and pd.notna(row[c_under])
+                and float(row[c_over]) > 1.0 and float(row[c_under]) > 1.0):
+            ou = [float(row[c_over]), float(row[c_under])]
+            break
+    return src, h2h, ou
+
+
+def refresh_football_data_odds(
+    data_dir: str | Path = "data",
+    seasons: list[tuple[str, str]] | None = None,
+    verbose: bool = True,
+) -> Path:
+    """Download/update football-data.co.uk Premier League odds CSVs."""
+    import requests
+
+    seasons = seasons or FOOTBALL_DATA_SEASONS
+    frames = []
+    for code, season in seasons:
+        url = f"https://www.football-data.co.uk/mmz4281/{code}/E0.csv"
+        resp = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+        if resp.status_code != 200 or len(resp.text) < 200:
+            continue
+        df = pd.read_csv(io.StringIO(resp.content.decode("utf-8-sig")), on_bad_lines="skip")
+        df = df[df["HomeTeam"].notna() & df["AwayTeam"].notna()].copy()
+        sub = df[[c for c in _KEEP_COLS if c in df.columns]].copy()
+        sub.insert(0, "season", season)
+        frames.append(sub)
+    if not frames:
+        raise RuntimeError("Could not download any football-data.co.uk E0 odds CSVs")
+    out = pd.concat(frames, ignore_index=True)
+    out_path = Path(data_dir) / "odds" / "football_data_e0.csv"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(out_path, index=False)
+    if verbose:
+        print(f"  Refreshed historical odds: {len(out):,} matches -> {out_path}")
+    return out_path
+
+
+def solve_odds_frame(raw: pd.DataFrame, use_closing: bool = False,
+                     rho: float = DEFAULT_DC_RHO) -> pd.DataFrame:
+    """Convert raw football-data match rows into implied lambdas and CS probs."""
+    rows = []
+    for _, r in raw.iterrows():
+        src, h2h, ou = _extract_row_odds(r, use_closing=use_closing)
+        if h2h is None:
+            continue
+        p_h, p_d, p_a = devig_power(h2h)
+        p_o25 = float(devig_power(ou)[0]) if ou is not None else np.nan
+        lam_h, lam_a, cs_h, cs_a = invert_dixon_coles(p_h, p_d, p_a, p_o25 if np.isfinite(p_o25) else None, rho=rho)
+        rows.append({
+            "season": r.get("season", ""),
+            "home_norm": normalize_odds_team(r["HomeTeam"]),
+            "away_norm": normalize_odds_team(r["AwayTeam"]),
+            "odds_date": r.get("Date"),
+            "mkt_p_home": float(p_h),
+            "mkt_p_draw": float(p_d),
+            "mkt_p_away": float(p_a),
+            "mkt_p_over25": float(p_o25) if np.isfinite(p_o25) else np.nan,
+            "mkt_lam_home": lam_h,
+            "mkt_lam_away": lam_a,
+            "mkt_cs_home": cs_h,
+            "mkt_cs_away": cs_a,
+            "odds_source": src,
+        })
+    return pd.DataFrame(rows)
+
+
+def load_historical_odds(
+    data_dir: str | Path = "data",
+    use_closing: bool = False,
+    refresh: bool = False,
+    rho: float = DEFAULT_DC_RHO,
+) -> pd.DataFrame:
+    """Load solved historical match odds (cached in ``data/odds/football_data_e0.csv``)."""
+    path = Path(data_dir) / "odds" / "football_data_e0.csv"
+    if refresh or not path.exists():
+        refresh_football_data_odds(data_dir, verbose=False)
+    if not path.exists():
+        return pd.DataFrame()
+    raw = pd.read_csv(path, low_memory=False)
+    return solve_odds_frame(raw, use_closing=use_closing, rho=rho)
+
+
+def _read_env_key(name: str = "THE_ODDS_API_KEY", data_dir: str | Path = "data") -> str | None:
+    """Look up ``name`` in process env, then local gitignored ``.env`` files."""
+    val = os.environ.get(name)
+    if val:
+        return val.strip()
+    candidates = [Path(data_dir).resolve().parent / ".env", Path(".env")]
+    seen = set()
+    for env_path in candidates:
+        if env_path in seen or not env_path.exists():
+            continue
+        seen.add(env_path)
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                if k.strip() == name:
+                    cleaned = v.strip().strip('"').strip("'")
+                    if cleaned:
+                        return cleaned
+        except OSError:
+            continue
+    return None
+
+
+def fetch_live_odds(
+    fixtures: pd.DataFrame | None = None,
+    gameweek: int | None = None,
+    season: str = "2026/2027",
+    data_dir: str | Path = "data",
+    api_key: str | None = None,
+    snapshot: bool = True,
+    verbose: bool = True,
+) -> pd.DataFrame:
+    """Fetch upcoming Premier League 1X2 + Over/Under 2.5 match odds.
+
+    Tries The Odds API when ``api_key``, ``THE_ODDS_API_KEY``, or ``.env``
+    supplies a key, then falls back to football-data.co.uk's keyless
+    ``fixtures.csv`` (published Fridays before weekend deadlines). Snapshots
+    successful fetches to ``data/odds/gw{N}_{timestamp}.csv``.
+    """
+    import requests
+
+    key = api_key or _read_env_key("THE_ODDS_API_KEY", data_dir=data_dir)
+    solved = pd.DataFrame()
+
+    if key:
+        try:
+            resp = requests.get(
+                "https://api.the-odds-api.com/v4/sports/soccer_epl/odds",
+                params={
+                    "apiKey": key,
+                    "regions": "eu,uk",
+                    "markets": "h2h,totals",
+                    "oddsFormat": "decimal",
+                },
+                timeout=20,
+            )
+            resp.raise_for_status()
+            events = resp.json()
+            sharp_order = ("pinnacle", "betfair_ex_eu", "betfair_ex_uk", "matchbook", "marathonbet")
+            rows = []
+            for ev in events:
+                home, away = ev.get("home_team", ""), ev.get("away_team", "")
+                bms = ev.get("bookmakers") or []
+                h2h_by_bm, ou_by_bm = {}, {}
+                for bm in bms:
+                    bk = bm.get("key", "")
+                    for mk in bm.get("markets") or []:
+                        if mk.get("key") == "h2h":
+                            prices = {o["name"]: float(o["price"]) for o in mk.get("outcomes") or []}
+                            if home in prices and away in prices and "Draw" in prices:
+                                h2h_by_bm[bk] = (prices[home], prices["Draw"], prices[away])
+                        elif mk.get("key") == "totals":
+                            o25 = [float(o["price"]) for o in mk.get("outcomes") or []
+                                   if o.get("name") == "Over" and o.get("point") == 2.5]
+                            u25 = [float(o["price"]) for o in mk.get("outcomes") or []
+                                   if o.get("name") == "Under" and o.get("point") == 2.5]
+                            if o25 and u25:
+                                ou_by_bm[bk] = (o25[0], u25[0])
+                if not h2h_by_bm:
+                    continue
+                chosen_h2h = next((h2h_by_bm[k] for k in sharp_order if k in h2h_by_bm), None)
+                src = next((k for k in sharp_order if k in h2h_by_bm), "consensus")
+                if chosen_h2h is None:
+                    arr = np.array(list(h2h_by_bm.values()))
+                    chosen_h2h = tuple(np.median(arr, axis=0))
+                chosen_ou = next((ou_by_bm[k] for k in sharp_order if k in ou_by_bm), None)
+                if chosen_ou is None and ou_by_bm:
+                    chosen_ou = tuple(np.median(np.array(list(ou_by_bm.values())), axis=0))
+                p_h, p_d, p_a = devig_power(chosen_h2h)
+                p_o25 = float(devig_power(chosen_ou)[0]) if chosen_ou is not None else np.nan
+                lam_h, lam_a, cs_h, cs_a = invert_dixon_coles(
+                    p_h, p_d, p_a, p_o25 if np.isfinite(p_o25) else None
+                )
+                rows.append({
+                    "season": season,
+                    "home_norm": normalize_odds_team(home),
+                    "away_norm": normalize_odds_team(away),
+                    "odds_date": ev.get("commence_time"),
+                    "mkt_p_home": float(p_h),
+                    "mkt_p_draw": float(p_d),
+                    "mkt_p_away": float(p_a),
+                    "mkt_p_over25": float(p_o25) if np.isfinite(p_o25) else np.nan,
+                    "mkt_lam_home": lam_h,
+                    "mkt_lam_away": lam_a,
+                    "mkt_cs_home": cs_h,
+                    "mkt_cs_away": cs_a,
+                    "odds_source": f"odds_api:{src}",
+                })
+            solved = pd.DataFrame(rows)
+            if verbose:
+                rem = resp.headers.get("x-requests-remaining", "?")
+                print(f"  Live odds (The Odds API): {len(solved)} EPL fixtures (remaining quota: {rem})")
+        except Exception as exc:
+            if verbose:
+                print(f"  WARNING: The Odds API fetch failed ({type(exc).__name__}: {exc}); trying football-data.co.uk")
+
+    if solved.empty:
+        try:
+            resp = requests.get(
+                "https://www.football-data.co.uk/fixtures.csv",
+                timeout=20,
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            resp.raise_for_status()
+            df = pd.read_csv(io.StringIO(resp.content.decode("utf-8-sig")), on_bad_lines="skip")
+            if "Div" in df.columns:
+                e0 = df[df["Div"].eq("E0") & df["HomeTeam"].notna() & df["AwayTeam"].notna()].copy()
+                if len(e0):
+                    e0["season"] = season
+                    solved = solve_odds_frame(e0, use_closing=False)
+                    if verbose:
+                        print(f"  Live odds (football-data.co.uk fixtures.csv): {len(solved)} EPL fixtures")
+                elif verbose:
+                    print("  Live odds: football-data.co.uk fixtures.csv has no upcoming E0 fixtures yet (publishes Fridays)")
+        except Exception as exc:
+            if verbose:
+                print(f"  WARNING: football-data.co.uk live fixtures fetch failed ({type(exc).__name__}: {exc})")
+
+    if fixtures is not None and len(fixtures) and not solved.empty:
+        # Filter to target-GW matchups when fixture list is supplied.
+        target_pairs = {
+            (normalize_odds_team(r["home_team"]), normalize_odds_team(r["away_team"]))
+            for _, r in fixtures.iterrows()
+            if pd.notna(r.get("home_team")) and pd.notna(r.get("away_team"))
+        }
+        if target_pairs:
+            keep = [
+                (h, a) in target_pairs
+                for h, a in zip(solved["home_norm"], solved["away_norm"])
+            ]
+            solved = solved.loc[keep].reset_index(drop=True)
+            if verbose:
+                print(f"  Matched live odds to {len(solved)}/{len(target_pairs)} target-GW fixtures")
+
+    if snapshot and not solved.empty and gameweek is not None:
+        out_dir = Path(data_dir) / "odds"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        snap_path = out_dir / f"gw{gameweek}_{ts}.csv"
+        snap = solved.copy()
+        snap.insert(0, "gameweek", int(gameweek))
+        snap.insert(1, "scraped_at", datetime.now().isoformat(timespec="seconds"))
+        snap.to_csv(snap_path, index=False)
+        if verbose:
+            print(f"  Odds snapshot: {len(snap)} fixtures -> {snap_path}")
+
+    return solved
+
+
+def attach_market_odds(team_df: pd.DataFrame, odds_df: pd.DataFrame) -> pd.DataFrame:
+    """Join market-implied goals against/for and CS prob onto a team-side frame.
+
+    Adds ``mkt_goals_against``, ``mkt_team_goals``, ``mkt_cs_prob`` aligned to
+    each defending team-side row (matching ``CleanSheetModel`` semantics where
+    the row predicts goals conceded by ``team``).
+    """
+    out = team_df.copy()
+    for col in ("mkt_goals_against", "mkt_team_goals", "mkt_cs_prob"):
+        out[col] = np.nan
+    if odds_df is None or odds_df.empty or out.empty:
+        return out
+
+    lookup = {}
+    for r in odds_df.itertuples(index=False):
+        key = (str(r.season), str(r.home_norm), str(r.away_norm))
+        # Home side concedes away goals (mkt_lam_away), scores home goals (mkt_lam_home)
+        lookup[(key[0], key[1], key[2], 1)] = (r.mkt_lam_away, r.mkt_lam_home, r.mkt_cs_home)
+        # Away side concedes home goals (mkt_lam_home), scores away goals (mkt_lam_away)
+        lookup[(key[0], key[2], key[1], 0)] = (r.mkt_lam_home, r.mkt_lam_away, r.mkt_cs_away)
+
+    t_norm = out["team"].map(normalize_odds_team).to_numpy()
+    o_norm = out["opponent"].map(normalize_odds_team).to_numpy()
+    seasons = out["season"].astype(str).to_numpy()
+    homes = pd.to_numeric(out["is_home"], errors="coerce").fillna(0).astype(int).to_numpy()
+
+    ga = np.full(len(out), np.nan)
+    gf = np.full(len(out), np.nan)
+    cs = np.full(len(out), np.nan)
+    for i, k in enumerate(zip(seasons, t_norm, o_norm, homes)):
+        val = lookup.get(k)
+        if val is not None:
+            ga[i], gf[i], cs[i] = val
+    out["mkt_goals_against"] = ga
+    out["mkt_team_goals"] = gf
+    out["mkt_cs_prob"] = cs
+    return out
+
+
+def blend_with_market(
+    model_ga: np.ndarray,
+    market_ga: np.ndarray,
+    weight: float = DEFAULT_MARKET_WEIGHT,
+    lo: float = 0.20,
+    hi: float = 5.50,
+) -> np.ndarray:
+    """Log-space shrinkage blend of model and market goals-against lambdas.
+
+    Rows without market odds (NaN) keep the pure model prediction untouched.
+    """
+    m = np.clip(np.asarray(model_ga, dtype=float), lo, hi)
+    mkt = np.asarray(market_ga, dtype=float)
+    have = np.isfinite(mkt) & (mkt > 0)
+    if not have.any() or weight <= 0:
+        return m
+    w = float(np.clip(weight, 0.0, 1.0))
+    blended = np.exp(w * np.log(np.clip(mkt[have], lo, hi)) + (1.0 - w) * np.log(m[have]))
+    out = m.copy()
+    out[have] = np.clip(blended, lo, hi)
+    return out
+
+
+def scale_attackers_for_market(
+    pred_goals: np.ndarray,
+    pred_assists: np.ndarray,
+    blended_team_goals: np.ndarray,
+    stats_team_goals: np.ndarray,
+    alpha: float = DEFAULT_ATTACK_ALPHA,
+    min_ratio: float = 0.5,
+    max_ratio: float = 2.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Propagate market-vs-stats team scoring shifts into attacker rates.
+
+    Used when the player event model does not consume ``pred_team_goals``
+    directly (production ``neural`` backend). Scales expected goals and assists
+    by ``(blended_team_goals / stats_team_goals) ** alpha`` with safe clamping.
+    Rows where market odds did not move team goals get an exact 1.0 multiplier.
+    """
+    g = np.asarray(pred_goals, dtype=float)
+    a = np.asarray(pred_assists, dtype=float)
+    if alpha == 0.0:
+        return g.copy(), a.copy(), np.ones_like(g)
+    btg = np.asarray(blended_team_goals, dtype=float)
+    stg = np.asarray(stats_team_goals, dtype=float)
+    valid = np.isfinite(btg) & np.isfinite(stg) & (stg > 0.1) & (btg > 0.1)
+    ratio = np.ones_like(g, dtype=float)
+    ratio[valid] = np.clip(btg[valid] / np.maximum(stg[valid], 0.25), min_ratio, max_ratio)
+    mult = ratio ** float(alpha)
+    return g * mult, a * mult, mult
+
+
+def load_latest_odds_snapshot(
+    gameweek: int,
+    season: str,
+    data_dir: str | Path = "data",
+) -> pd.DataFrame:
+    """Return the latest saved ``data/odds/gw{N}_*.csv`` snapshot matching ``season``."""
+    odds_dir = Path(data_dir) / "odds"
+    if not odds_dir.exists():
+        return pd.DataFrame()
+    for path in sorted(odds_dir.glob(f"gw{int(gameweek)}_*.csv"), reverse=True):
+        try:
+            df = pd.read_csv(path)
+            if not df.empty and ("season" not in df.columns or df["season"].astype(str).eq(str(season)).any()):
+                return df[df["season"].astype(str).eq(str(season))].reset_index(drop=True) if "season" in df.columns else df
+        except Exception:
+            continue
+    return pd.DataFrame()

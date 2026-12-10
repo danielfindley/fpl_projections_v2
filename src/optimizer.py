@@ -406,42 +406,39 @@ def _print_squad(result: dict):
 FPLBENCH_WEIGHTS = dict(cap=2.0, vice=1.0322, gk=0.0194, b1=0.2603, b2=0.0751, b3=0.0165)
 
 
-def pick_free_hit(export: pd.DataFrame, gameweek: int, bootstrap: dict = None,
-                  fixtures: list = None, budget: float = BUDGET) -> pd.DataFrame:
-    """The Free Hit squad fplbench would pick from our ``fpl_predictions.csv``.
+POS_TO_TYPE = {'GK': 1, 'DEF': 2, 'MID': 3, 'FWD': 4}
+TYPE_TO_POS = {1: 'GK', 2: 'DEF', 3: 'MID', 4: 'FWD'}
 
-    ``export`` is the frame ``FPLPipeline.export_fpl_predictions`` returns
-    (``fpl_id``, ``expected_points`` unconditional). Prices are FPL's ``now_cost``.
-    Returns the 15 with ``start``, ``captain``, ``vice`` and ``bench`` (0 for the
-    backup keeper, 1-3 for the outfield autosub order), plus team short names and
-    an ``fixture`` label such as ``LEE (H)``.
+
+def solve_free_hit(candidates: pd.DataFrame, budget: float = BUDGET,
+                   weights: dict | None = None) -> pd.DataFrame:
+    """Solve the fplbench Free Hit MILP offline from a priced candidate table.
+
+    ``candidates`` needs ``fpl_id``, ``price``, ``expected_points``,
+    ``element_type`` (1..4, or ``position`` in GK/DEF/MID/FWD), and
+    ``team_id`` (or ``team``). Returns the 15-man squad with ``start``,
+    ``captain``, ``vice``, and ``bench`` (0 for backup GK, 1-3 for outfield
+    autosub order, -1 for starters).
     """
-    import requests
-    if bootstrap is None:
-        bootstrap = requests.get('https://fantasy.premierleague.com/api/bootstrap-static/',
-                                 timeout=20).json()
-    if fixtures is None:
-        fixtures = requests.get(f'https://fantasy.premierleague.com/api/fixtures/?event={gameweek}',
-                                timeout=20).json()
-    short = {t['id']: t['short_name'] for t in bootstrap['teams']}
-    el = pd.DataFrame([{'fpl_id': e['id'], 'price': e['now_cost'] / 10.0,
-                        'element_type': e['element_type'], 'team_id': e['team']}
-                       for e in bootstrap['elements']])
-    t = export[['fpl_id', 'web_name', 'team', 'position', 'expected_points']].merge(el, on='fpl_id')
-    t['team_short'] = t['team_id'].map(short)
-    labels = {}
-    for f in fixtures:
-        labels.setdefault(f['team_h'], []).append(f"{short[f['team_a']]} (H)")
-        labels.setdefault(f['team_a'], []).append(f"{short[f['team_h']]} (A)")
-    t['fixture'] = t['team_id'].map(lambda i: ', '.join(labels.get(i, [])))
+    t = candidates.copy()
+    if 'element_type' not in t.columns:
+        t['element_type'] = t['position'].astype(str).str.upper().map(POS_TO_TYPE)
+    t = t[t['element_type'].isin([1, 2, 3, 4]) & t['price'].notna()].copy()
+    if 'team_id' not in t.columns:
+        t['team_id'] = pd.factorize(t['team'].astype(str).str.lower().str.strip())[0]
+    t['expected_points'] = pd.to_numeric(t['expected_points'], errors='coerce').fillna(0.0)
+    t['price'] = pd.to_numeric(t['price'], errors='coerce')
 
     # Every plausible pick plus the cheapest enablers in each position.
-    pool = pd.concat([t[t['expected_points'] > 0].nlargest(260, 'expected_points'),
-                      t.sort_values('price').groupby('element_type').head(6)])
+    pool = pd.concat([
+        t[t['expected_points'] > 0].nlargest(260, 'expected_points'),
+        t.sort_values(['price', 'expected_points'], ascending=[True, False]).groupby('element_type').head(8),
+    ])
     t = pool.drop_duplicates('fpl_id').reset_index(drop=True)
     n, p = len(t), t['expected_points'].to_numpy(float)
-    typ, gk = t['element_type'].to_numpy(), t['element_type'].to_numpy() == 1
-    w = FPLBENCH_WEIGHTS
+    typ, gk = t['element_type'].to_numpy(int), t['element_type'].to_numpy(int) == 1
+    w = FPLBENCH_WEIGHTS if weights is None else weights
+
     # Variables: squad X, start S, captain C, vice V, outfield bench slots B1-B3.
     X, S, C, V, B1, B2, B3 = (np.arange(n) + k * n for k in range(7))
     obj = np.zeros(7 * n)
@@ -459,7 +456,7 @@ def pick_free_hit(export: pd.DataFrame, gameweek: int, bootstrap: dict = None,
         A.append(r), lo.append(low), hi.append(high)
 
     con(X, 1, SQUAD_SIZE, SQUAD_SIZE)
-    con(X, t['price'].to_numpy(), 0, budget)
+    con(X, t['price'].to_numpy(float), 0, budget)
     for k, q in ((1, 2), (2, 5), (3, 5), (4, 3)):
         con(X[typ == k], 1, q, q)
     for club in t['team_id'].unique():
@@ -488,3 +485,126 @@ def pick_free_hit(export: pd.DataFrame, gameweek: int, bootstrap: dict = None,
     squad['bench'] = squad['bench'].where(~(squad['element_type'].eq(1) & squad['start'].eq(0)), 0)
     return squad.sort_values(['start', 'element_type', 'bench', 'expected_points'],
                              ascending=[False, True, True, False]).reset_index(drop=True)
+
+
+def score_free_hit(squad: pd.DataFrame, pts_col: str = 'actual_points',
+                   mins_col: str = 'actual_minutes',
+                   xpts_col: str | None = None) -> dict:
+    """Grade a 15-man Free Hit squad under exact FPL autosub + captaincy rules."""
+    df = squad.copy()
+    if 'element_type' not in df.columns:
+        df['element_type'] = df['position'].astype(str).str.upper().map(POS_TO_TYPE)
+    df['_mins'] = pd.to_numeric(df[mins_col], errors='coerce').fillna(0.0)
+    df['_pts'] = pd.to_numeric(df[pts_col], errors='coerce').fillna(0.0)
+    has_xpts = xpts_col is not None and xpts_col in df.columns
+    if has_xpts:
+        df['_xpts'] = pd.to_numeric(df[xpts_col], errors='coerce').fillna(0.0)
+
+    starters = df[df['start'] == 1]
+    bench = df[df['start'] == 0]
+
+    # Active GK: starting GK if played > 0 else bench GK if played > 0.
+    start_gk = starters[starters['element_type'] == 1]
+    bench_gk = bench[bench['element_type'] == 1]
+    active_idx = []
+    autosubs = 0
+    if len(start_gk) and start_gk.iloc[0]['_mins'] > 0:
+        active_idx.append(start_gk.index[0])
+    elif len(bench_gk) and bench_gk.iloc[0]['_mins'] > 0:
+        active_idx.append(bench_gk.index[0])
+        autosubs += 1
+
+    # Outfield starters who played, plus priority-ordered valid autosubs.
+    out_starters = starters[starters['element_type'] != 1]
+    playing_out = out_starters[out_starters['_mins'] > 0]
+    active_idx.extend(playing_out.index.tolist())
+    counts = {p: int((playing_out['element_type'] == POS_TO_TYPE[p]).sum())
+              for p in ('DEF', 'MID', 'FWD')}
+    open_slots = 10 - len(playing_out)
+
+    out_bench = bench[bench['element_type'] != 1].sort_values('bench')
+    for idx, r in out_bench.iterrows():
+        if open_slots <= 0:
+            break
+        if r['_mins'] <= 0:
+            continue
+        pos = TYPE_TO_POS[int(r['element_type'])]
+        if counts[pos] >= XI_MAX[pos]:
+            continue
+        new_counts = {**counts, pos: counts[pos] + 1}
+        rem_slots = open_slots - 1
+        needed = sum(max(0, XI_MIN[p] - new_counts[p]) for p in ('DEF', 'MID', 'FWD'))
+        helps_deficit = counts[pos] < XI_MIN[pos]
+        if needed <= rem_slots or helps_deficit:
+            active_idx.append(idx)
+            counts = new_counts
+            open_slots = rem_slots
+            autosubs += 1
+
+    active = df.loc[active_idx]
+    xi_pts = float(active['_pts'].sum())
+    xi_xpts = float(active['_xpts'].sum()) if has_xpts else np.nan
+
+    cap_rows = df[df['captain'] == 1]
+    vice_rows = df[df['vice'] == 1]
+    cap_row = cap_rows.iloc[0] if len(cap_rows) else None
+    vice_row = vice_rows.iloc[0] if len(vice_rows) else None
+
+    cap_bonus, cap_xbonus, cap_used = 0.0, 0.0 if has_xpts else np.nan, 'none'
+    if cap_row is not None and cap_row['_mins'] > 0:
+        cap_bonus = float(cap_row['_pts'])
+        if has_xpts:
+            cap_xbonus = float(cap_row['_xpts'])
+        cap_used = 'C'
+    elif vice_row is not None and vice_row['_mins'] > 0:
+        cap_bonus = float(vice_row['_pts'])
+        if has_xpts:
+            cap_xbonus = float(vice_row['_xpts'])
+        cap_used = 'V'
+
+    return {
+        'total_points': xi_pts + cap_bonus,
+        'xi_points': xi_pts,
+        'captain_bonus': cap_bonus,
+        'captain_used': cap_used,
+        'captain_name': (cap_row.get('web_name', cap_row.get('player_name', ''))
+                         if cap_row is not None else ''),
+        'captain_exp': float(cap_row['expected_points']) if cap_row is not None else np.nan,
+        'total_xpts': (xi_xpts + cap_xbonus) if has_xpts else np.nan,
+        'xi_xpts': xi_xpts,
+        'captain_xpts': cap_xbonus,
+        'autosubs': autosubs,
+        'playing_xi': len(active),
+        'squad_cost': float(df['price'].sum()),
+    }
+
+
+def pick_free_hit(export: pd.DataFrame, gameweek: int, bootstrap: dict = None,
+                  fixtures: list = None, budget: float = BUDGET) -> pd.DataFrame:
+    """The Free Hit squad fplbench would pick from our ``fpl_predictions.csv``.
+
+    ``export`` is the frame ``FPLPipeline.export_fpl_predictions`` returns
+    (``fpl_id``, ``expected_points`` unconditional). Prices are FPL's ``now_cost``.
+    Returns the 15 with ``start``, ``captain``, ``vice`` and ``bench`` (0 for the
+    backup keeper, 1-3 for the outfield autosub order), plus team short names and
+    an ``fixture`` label such as ``LEE (H)``.
+    """
+    import requests
+    if bootstrap is None:
+        bootstrap = requests.get('https://fantasy.premierleague.com/api/bootstrap-static/',
+                                 timeout=20).json()
+    if fixtures is None:
+        fixtures = requests.get(f'https://fantasy.premierleague.com/api/fixtures/?event={gameweek}',
+                                timeout=20).json()
+    short = {t['id']: t['short_name'] for t in bootstrap['teams']}
+    el = pd.DataFrame([{'fpl_id': e['id'], 'price': e['now_cost'] / 10.0,
+                        'element_type': e['element_type'], 'team_id': e['team']}
+                       for e in bootstrap['elements']])
+    t = export[['fpl_id', 'web_name', 'team', 'position', 'expected_points']].merge(el, on='fpl_id')
+    t['team_short'] = t['team_id'].map(short)
+    labels = {}
+    for f in fixtures:
+        labels.setdefault(f['team_h'], []).append(f"{short[f['team_a']]} (H)")
+        labels.setdefault(f['team_a'], []).append(f"{short[f['team_h']]} (A)")
+    t['fixture'] = t['team_id'].map(lambda i: ', '.join(labels.get(i, [])))
+    return solve_free_hit(t, budget=budget)

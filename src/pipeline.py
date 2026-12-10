@@ -15,6 +15,17 @@ from .features import (compute_rolling_features, build_appearance_grid,
 from .models import GoalsModel, AssistsModel, MinutesModel, DefconModel, CleanSheetModel, BonusModel, CardsModel, SavesModel
 from .models.minutes import StarterClassifier, StarterMinutesModel, SubMinutesModel, ALL_FEATURES as MINUTES_ALL_FEATURES, STARTER_FEATURES, SUB_FEATURES
 from .experiment_log import log_experiment, get_history, get_best_run, log_predictions, get_predictions, clear_experiments
+from .odds import (
+    DEFAULT_ATTACK_ALPHA,
+    DEFAULT_MARKET_WEIGHT,
+    attach_market_odds,
+    blend_with_market,
+    fetch_live_odds,
+    load_latest_odds_snapshot,
+    refresh_football_data_odds,
+    scale_attackers_for_market,
+    solve_odds_frame,
+)
 
 
 # FPL point values
@@ -134,6 +145,13 @@ class FPLPipeline:
         self.n_sims = n_sims
         self.neural_event_weights = dict(NEURAL_EVENT_WEIGHTS)
         self.model_backend = MODEL_BACKEND
+        self.market_odds_weight = DEFAULT_MARKET_WEIGHT
+        self.market_attack_alpha = DEFAULT_ATTACK_ALPHA
+        self.last_odds = None
+        self._last_odds_gameweek = None
+        self._last_market_odds_matched = 0
+        self._last_stats_clean_sheet_match_predictions = {}
+        self._hist_odds_cache = None
         if self.model_backend not in BACKENDS:
             raise ValueError(f"MODEL_BACKEND must be one of {BACKENDS}, not {self.model_backend!r}")
     
@@ -1714,10 +1732,25 @@ with open(r"{temp_result_path}", 'w') as f:
             teams = CleanSheetModel().prepare_team_features(pd.concat([train, test], ignore_index=True))
             fitted['clean_sheet'] = self._fit_model('clean_sheet',
                 teams[teams['match_id'].isin(train['match_id'])], self.tuned_params.get('clean_sheet', {}))
-        against = fitted['clean_sheet'].predict_goals_against(teams)
+        against_stats = fitted['clean_sheet'].predict_goals_against(teams)
+        against = against_stats
+        odds_hist = self._load_historical_odds_for_eval()
+        if odds_hist is not None and not odds_hist.empty and self.market_odds_weight > 0:
+            teams_mkt = attach_market_odds(teams, odds_hist)
+            mkt_ga = teams_mkt['mkt_goals_against'].to_numpy(float)
+            if np.isfinite(mkt_ga).any():
+                against = blend_with_market(against_stats, mkt_ga, weight=self.market_odds_weight)
         test['pred_goals_against'] = self._map_team_prediction(test, teams, against)
         test['pred_team_goals'] = self._map_team_prediction(test, teams, against, opponent=True)
         test['pred_cs_prob'] = np.exp(-test['pred_goals_against'])
+        attack_mult = np.ones(len(test), dtype=float)
+        if neural and self.market_odds_weight > 0 and self.market_attack_alpha > 0 and against is not against_stats:
+            stats_tg = self._map_team_prediction(test, teams, against_stats, opponent=True)
+            _, _, attack_mult = scale_attackers_for_market(
+                np.ones(len(test)), np.ones(len(test)),
+                test['pred_team_goals'].to_numpy(), stats_tg,
+                alpha=self.market_attack_alpha,
+            )
         metrics, pred_store, model_samples = {}, {}, {}
         if not neural:
             for name in ('goals', 'assists', 'defcon', 'saves'):
@@ -1736,6 +1769,8 @@ with open(r"{temp_result_path}", 'w') as f:
                 continue
             actual = target_rows[fitted[name].TARGET].fillna(0).to_numpy()
             predicted = self._model_predict(name, fitted[name], target_rows)
+            if neural and name in ('goals', 'assists') and len(target_rows) == len(attack_mult):
+                predicted = predicted * attack_mult
             pred_store[name] = {'index': target_rows.index, 'y_pred': predicted, 'y_test': actual}
             if name == 'saves':
                 train_rows = int(train['is_gk'].eq(1).sum())
@@ -1791,6 +1826,9 @@ with open(r"{temp_result_path}", 'w') as f:
             fitted['cards'] = CardsModel(**self.tuned_params.get('cards', {})).fit(train, verbose=False)
             fitted['bonus'] = BonusModel(n_simulations=self.n_sims).fit(train, verbose=False)
         test = self._predict_player_components(test, fitted)
+        if neural and len(test) == len(attack_mult) and not np.allclose(attack_mult, 1.0):
+            test['pred_exp_goals'] = test['pred_exp_goals'].to_numpy() * attack_mult
+            test['pred_exp_assists'] = test['pred_exp_assists'].to_numpy() * attack_mult
         # Bound memory by processing one deadline at a time; no files/live API calls.
         for _, batch in test.groupby('forecast_time', sort=True):
             probability, state_minutes = fitted['minutes'].predict_distribution(batch, appear_prob=np.ones(len(batch)))
@@ -2447,6 +2485,23 @@ with open(r"{temp_result_path}", 'w') as f:
                       "DefCon uses their FotMob position fallback")
 
         test_df = self._predict_player_components(test_df, self.models)
+        if (self.model_backend == 'neural'
+                and self.market_odds_weight > 0
+                and self.market_attack_alpha > 0
+                and self._last_market_odds_matched > 0):
+            stats_tg = self._get_stats_team_goals(test_df)
+            g_s, a_s, mult = scale_attackers_for_market(
+                test_df['pred_exp_goals'].to_numpy(),
+                test_df['pred_exp_assists'].to_numpy(),
+                test_df['pred_team_goals'].to_numpy(),
+                stats_tg,
+                alpha=self.market_attack_alpha,
+            )
+            test_df['pred_exp_goals'] = g_s
+            test_df['pred_exp_assists'] = a_s
+            if verbose:
+                print(f"  Market attacker scaling (alpha={self.market_attack_alpha:.2f}): "
+                      f"{mult.min():.2f}x–{mult.max():.2f}x (mean {mult.mean():.3f}x)")
 
         test_df, bonus_sims = self._simulate_points(test_df, probability, state_minutes)
         self.last_simulations = {
@@ -2969,6 +3024,80 @@ with open(r"{temp_result_path}", 'w') as f:
         self.last_lineups = raw
         return raw
 
+    def load_odds(self, gameweek: int = None, season: str = '2026/2027',
+                  api_key: str = None, snapshot: bool = True,
+                  refresh_historical: bool = False,
+                  verbose: bool = True) -> pd.DataFrame:
+        """Fetch live pre-deadline match odds and arm them for the next predict() call.
+
+        Mirrors ``load_lineups()``. Uses The Odds API when ``api_key`` or
+        ``THE_ODDS_API_KEY`` is configured, falling back to football-data.co.uk's
+        keyless ``fixtures.csv`` (published Friday mornings) and finally any
+        existing ``data/odds/gw{N}_*.csv`` snapshot. Gracefully leaves
+        ``self.last_odds = None`` (pure stats fallback) when unavailable.
+        """
+        if verbose:
+            print("\n" + "=" * 60)
+            print("MATCH BETTING ODDS")
+            print("=" * 60)
+
+        if refresh_historical:
+            try:
+                refresh_football_data_odds(self.data_dir, verbose=verbose)
+                self._hist_odds_cache = None
+            except Exception as exc:
+                if verbose:
+                    print(f"  WARNING: historical odds refresh skipped ({type(exc).__name__}: {exc})")
+
+        fixtures = self._get_gw_fixtures(gameweek, season, verbose=False) if gameweek is not None else None
+        odds = fetch_live_odds(
+            fixtures=fixtures,
+            gameweek=gameweek,
+            season=season,
+            data_dir=self.data_dir,
+            api_key=api_key,
+            snapshot=snapshot,
+            verbose=verbose,
+        )
+        if odds.empty and gameweek is not None:
+            cached = load_latest_odds_snapshot(gameweek, season, data_dir=self.data_dir)
+            if not cached.empty:
+                odds = cached
+                if verbose:
+                    print(f"  Loaded cached GW{gameweek} odds snapshot ({len(odds)} fixtures)")
+
+        if odds.empty:
+            if verbose:
+                print("  No live match odds available yet — predict() will use pure stats.")
+            self.last_odds = None
+            self._last_odds_gameweek = None
+            return odds
+
+        self.last_odds = odds
+        self._last_odds_gameweek = gameweek
+        if verbose:
+            for r in odds.itertuples(index=False):
+                print(f"    {r.home_norm.title():<26} {r.mkt_lam_home:.2f} (CS {r.mkt_cs_home:.0%}) "
+                      f"vs {r.away_norm.title():<26} {r.mkt_lam_away:.2f} (CS {r.mkt_cs_away:.0%}) "
+                      f"[{r.odds_source}]")
+        return odds
+
+    def _load_historical_odds_for_eval(self) -> Optional[pd.DataFrame]:
+        """Load cached local opening odds (never fetches network during holdout)."""
+        path = self.data_dir / 'odds' / 'football_data_e0.csv'
+        if not path.exists():
+            return None
+        mtime = path.stat().st_mtime
+        if self._hist_odds_cache is not None and self._hist_odds_cache[0] == mtime:
+            return self._hist_odds_cache[1]
+        try:
+            raw = pd.read_csv(path, low_memory=False)
+            solved = solve_odds_frame(raw, use_closing=False)
+            self._hist_odds_cache = (mtime, solved)
+            return solved
+        except Exception:
+            return None
+
     def optimize_squad(self, predictions: pd.DataFrame, gameweek: int = None,
                        season: str = '2026/2027', budget: float = 100.0,
                        snapshot: bool = True, verbose: bool = True) -> dict:
@@ -3078,6 +3207,9 @@ with open(r"{temp_result_path}", 'w') as f:
             'points_semantics': 'unconditional' if 'exp_total_pts_uncond' in predictions else 'legacy_conditional',
             'simulation_schema': 2 if 'exp_total_pts_uncond' in predictions else 1,
             'model_backend': self.model_backend,
+            'market_odds_weight': float(self.market_odds_weight),
+            'market_attack_alpha': float(self.market_attack_alpha),
+            'market_odds_team_sides': int(getattr(self, '_last_market_odds_matched', 0)),
         }
         with open(run_dir / 'meta.json', 'w') as f:
             json.dump(meta, f, indent=2)
@@ -3751,16 +3883,51 @@ with open(r"{temp_result_path}", 'w') as f:
                 print("  WARNING: No target clean-sheet feature rows were built")
             return {}
 
-        goals_against = self.models['clean_sheet'].predict_goals_against(target)
+        stats_goals_against = self.models['clean_sheet'].predict_goals_against(target)
+        goals_against = stats_goals_against
+        self._last_market_odds_matched = 0
+
+        odds_for_gw = getattr(self, 'last_odds', None)
+        odds_gw = getattr(self, '_last_odds_gameweek', None)
+        if (odds_for_gw is not None and not odds_for_gw.empty
+                and self.market_odds_weight > 0
+                and (odds_gw is None or int(odds_gw) == int(gameweek))):
+            target_mkt = attach_market_odds(target, odds_for_gw)
+            mkt_ga = target_mkt['mkt_goals_against'].to_numpy(float)
+            matched = int(np.isfinite(mkt_ga).sum())
+            if matched > 0:
+                goals_against = blend_with_market(
+                    stats_goals_against, mkt_ga, weight=self.market_odds_weight
+                )
+                self._last_market_odds_matched = matched
+                if verbose:
+                    print(f"  Market odds blend (w={self.market_odds_weight:.2f}): "
+                          f"matched {matched}/{len(target)} team-sides")
+
         cs_probs = np.exp(-goals_against)
         two_plus_probs = 1.0 - np.exp(-goals_against) * (1.0 + goals_against)
 
         match_predictions = {}
-        for (_, row), cs_prob, two_plus, ga in zip(
-                target.iterrows(), cs_probs, two_plus_probs, goals_against):
+        stats_predictions = {}
+        for (_, row), cs_prob, two_plus, ga, s_ga in zip(
+                target.iterrows(), cs_probs, two_plus_probs, goals_against, stats_goals_against):
             key = self._cs_match_key(row['team'], row['opponent'], row['is_home'])
             match_predictions[key] = (float(cs_prob), float(two_plus), float(ga))
+            stats_predictions[key] = float(s_ga)
+        self._last_stats_clean_sheet_match_predictions = stats_predictions
         return match_predictions
+
+    def _get_stats_team_goals(self, test_df: pd.DataFrame) -> np.ndarray:
+        """Pure-stats predicted team goals (opponent's unblended goals_against)."""
+        stats_preds = getattr(self, '_last_stats_clean_sheet_match_predictions', {}) or {}
+        out = []
+        for _, row in test_df.iterrows():
+            is_home = row.get('is_home', 0)
+            reverse_key = self._cs_match_key(
+                row.get('opponent', ''), row.get('team', ''), 1 - is_home
+            )
+            out.append(stats_preds.get(reverse_key, np.nan))
+        return np.asarray(out, dtype=float)
 
     def _predict_clean_sheet(self, test_df: pd.DataFrame, gameweek: int,
                              season: str, verbose: bool) -> tuple:
