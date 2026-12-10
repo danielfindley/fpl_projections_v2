@@ -46,6 +46,12 @@ BPS_RULES = {
     'penalty_save': 7,
 }
 
+# Match-to-match baseline BPS residual std (per 90) and position means, measured
+# on 2026/27 60+ min appearances. Without stochastic baseline variance, the
+# highest deterministic baseline sweeps 3-2-1 bonus in low-scoring sims.
+BASELINE_BPS_STD = {'GK': 2.5, 'DEF': 4.7, 'MID': 5.5, 'FWD': 5.3}
+BASELINE_BPS_PRIOR = {'GK': 10.6, 'DEF': 14.9, 'MID': 16.2, 'FWD': 9.2}
+
 # Caps for per90 stats to prevent inflation from low-minutes appearances
 # These represent realistic maximum values a player could achieve in 90 minutes
 PER90_CAPS = {
@@ -668,8 +674,13 @@ class BonusModel:
                 if not len(attackers):
                     continue
                 team_goals[:, attackers] = score[:, None]
-                scorer_weights = goal_mean[attackers][None, :] * scale[:, attackers] / lam
-                scorer_weights /= np.maximum(scorer_weights.sum(axis=1, keepdims=True), 1)
+                raw_g = goal_mean[attackers][None, :] * scale[:, attackers]
+                # Keep a residual unmodeled bucket only when the squad's mean
+                # modeled goals fall below lam; otherwise conserve team goals
+                # across active players without one-sided Jensen clipping.
+                residual = max(lam - float(raw_g.sum(axis=1).mean()), 0.0)
+                denom = raw_g.sum(axis=1, keepdims=True) + residual
+                scorer_weights = np.divide(raw_g, denom, out=np.zeros_like(raw_g), where=denom > 0)
                 # The assist model already counts only assists on team-mates' goals,
                 # so spread each player's mean over the goals he does not score.
                 assist_weights = (assist_mean[attackers][None, :] * scale[:, attackers] / lam
@@ -708,15 +719,19 @@ class BonusModel:
         positions = frame.get(
             'fpl_position', pd.Series('MID', index=frame.index, dtype='string')
         ).astype('string').str.upper().fillna('MID').to_numpy()
-        # minutes_roll5 is a MEAN, not cumulative exposure.
-        games = np.minimum(vector('lifetime_appearances', 5), 5)
-        reliability = np.clip(vector('minutes_roll5', 60) * games / 300., .3, 1.)
-        baseline = self.baseline_model.predict(frame) * reliability
+        # Shrink tiny-sample rookies toward their position baseline mean rather
+        # than penalising returning starters for low recent minutes_roll5.
+        games = np.clip(vector('lifetime_appearances', 5), 0., 5.)
+        reliability = games / 5.
+        pos_prior = np.array([BASELINE_BPS_PRIOR.get(p, 13.0) for p in positions])
+        baseline = reliability * self.baseline_model.predict(frame) + (1. - reliability) * pos_prior
+        bps_sigma = np.array([BASELINE_BPS_STD.get(p, 5.0) for p in positions])
+        bps_noise = rng.normal(0.0, 1.0, (ns, n)) * bps_sigma[None, :] * np.sqrt(minutes / 90.0)
         goal_bps = np.array([BPS_RULES['goal'].get(p, 18) for p in positions])
         cs_bps = np.array([BPS_RULES['clean_sheet'].get(p, 0) for p in positions])
         gc_bps = np.array([BPS_RULES['goal_conceded'].get(p, 0) for p in positions])
         non_penalty_goals = goals - penalty_goals
-        bps = np.rint(baseline[None, :] * minutes / 90 +
+        bps = np.rint(baseline[None, :] * minutes / 90 + bps_noise +
                       non_penalty_goals * goal_bps +
                       penalty_goals * BPS_RULES['penalty_goal'] +
                       assists * BPS_RULES['assist'] +

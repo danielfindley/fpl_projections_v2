@@ -38,6 +38,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ..features import ManagerFeatureMixin
 from .assists import AssistsModel
 from .bonus import BaselineBPSModel, BonusModel, normalize_team_name
 from .cards import CardsModel, RED_PER_FOUL
@@ -305,15 +306,22 @@ def huber(pred, y, w=None, delta=10.):
 
 # ---------------------------------------------------------------- data
 REST = ['rest_team', 'rest_player', 'rest_excess', 'season_opener']
+MATCHUP_STATIC = [
+    'match_prior_ga', 'match_prior_gf', 'match_elo_ga', 'match_elo_gf',
+    'match_elo_team_att', 'match_elo_team_def', 'match_elo_opp_att', 'match_elo_opp_def',
+    'match_elo_recent5_opp_def', 'match_elo_recent5_opp_att',
+]
 EXCLUDE = {'pred_minutes', 'pred_team_goals', 'pred_goals_against'}
 POSITIONS = ['is_gk', 'is_def', 'is_mid', 'is_fwd']
+FPL_POSITIONS = ['fpl_is_def', 'fpl_is_mid', 'fpl_is_fwd']
 PLAYER_STATIC = [c for c in dict.fromkeys(
     MIN_FEATS + GoalsModel.FEATURES + AssistsModel.FEATURES + DefconModel.FEATURES
     + SavesModel.FEATURES + CardsModel.FEATURES + BaselineBPSModel.FEATURES
-    + ['is_home'] + POSITIONS) if c not in EXCLUDE]
+    + ['is_home', 'team_xga_roll30', 'opp_xga_roll30'] + POSITIONS + FPL_POSITIONS) if c not in EXCLUDE]
 APP_TOKENS = ['minutes', 'goals', 'assists', 'xg', 'npxg', 'xa', 'shots', 'key_passes',
               'penalty_goals', 'touches_in_opposition_box', 'fotmob_rating', 'is_home',
-              'defcon', 'saves', 'fouls_committed', 'yellow_cards', 'bps_target']
+              'defcon', 'saves', 'fouls_committed', 'yellow_cards', 'bps_target',
+              'elo_opp_def', 'elo_opp_att']
 # Raw per-match stats. Shots keep the on/off/blocked breakdown (total_shots was
 # deprecated mid-season by FotMob; blocked NaN = 0, which history() fills).
 APP_TOKENS_WIDE = APP_TOKENS + [
@@ -330,8 +338,13 @@ SQUAD_TOKENS = POSITIONS + ['last_minutes', 'last_was_starter', 'gw_gap_since_la
                             'starter_rate_roll3', 'starter_rate_roll5', 'starter_rate_roll10',
                             'full90_rate_roll5']
 TEAM_TOKENS = ['goals', 'goals_conceded', 'xg', 'xga', 'shots_on_target', 'key_passes',
-               'touches', 'is_home']
-TEAM_STATIC = list(dict.fromkeys(CleanSheetModel.FEATURES + ['prior_lambda', 'is_home']))
+               'touches', 'is_home', 'elo_opp_def', 'elo_opp_att']
+TEAM_STATIC = list(dict.fromkeys(
+    CleanSheetModel.FEATURES + [
+        'prior_lambda', 'is_home', 'elo_team_att', 'elo_team_def',
+        'elo_opp_att', 'elo_opp_def', 'elo_lambda',
+        'elo_recent5_opp_def', 'elo_recent5_opp_att',
+    ]))
 GRID_STATIC = ['last_minutes', 'last_was_starter', 'last_was_full_90', 'gw_gap_since_last_appearance',
                'last_app_prev_season', 'minutes_roll1', 'minutes_roll2', 'minutes_roll3', 'minutes_roll5',
                'minutes_roll7', 'minutes_roll10', 'starter_rate_roll1', 'starter_rate_roll2',
@@ -354,10 +367,28 @@ class Data:
     def __init__(self, df, teams):
         from ..features import _compute_calendar_minutes_features
         app = df[df['minutes'] >= 1].copy()
+        team_src_cols = [c for c in (
+            'match_id', 'season', 'gameweek', 'team', 'opponent', 'is_home',
+            'match_date', 'forecast_time', 'result_time', 'goals', 'own_goal',
+            'xg', 'tackles', 'interceptions', 'clearances', 'blocks', 'saves',
+            'xgot_faced', 'accurate_passes', 'touches', 'key_passes', 'shots_on_target',
+        ) if c in app.columns]
+        self._team_source = app[team_src_cols].copy()
         app['fotmob_rating'] = num(app, 'fotmob_rating') - 6.8
         app['minutes'] = app['minutes'] / 90
         bps, _ = baseline_bps_target(df[df['minutes'] >= 1])
         app['bps_target'] = bps.reindex(app.index).fillna(0) / 10
+        self.teams = teams.copy()
+        self.teams['_team'] = self.teams['team'].map(normalize_team_name)
+        self.teams['_opp'] = self.teams['opponent'].map(normalize_team_name)
+        self.team_pool = self.teams[self.teams['goals_conceded'].notna()]
+        self._matchup_lookup = {}
+        self.register_teams(self.teams)
+        # Attach pre-match opponent defensive & attacking ratings onto each
+        # historical player appearance so sequence tokens see WHO stats came vs.
+        app_keys = list(zip(app['match_id'].to_numpy(), app['team'].map(normalize_team_name).to_numpy()))
+        app['elo_opp_def'] = [self._matchup_lookup.get(k, {}).get('elo_opp_def', 0.0) for k in app_keys]
+        app['elo_opp_att'] = [self._matchup_lookup.get(k, {}).get('elo_opp_att', 0.0) for k in app_keys]
         self.app = app
         cal = _compute_calendar_minutes_features(df, include_appeared=True, per_fixture=True)
         m = df[df['minutes'] >= 1][['player_id', 'match_id', 'minutes']]
@@ -375,16 +406,82 @@ class Data:
         opp = app.drop_duplicates(['match_id', 'team']).set_index(['match_id', 'team'])['opponent']
         cal['opponent'] = opp.reindex(pd.MultiIndex.from_frame(cal[['match_id', 'team']])).to_numpy()
         self.cal = cal
-        self.teams = teams.copy()
-        self.teams['_team'] = self.teams['team'].map(normalize_team_name)
-        self.teams['_opp'] = self.teams['opponent'].map(normalize_team_name)
-        self.team_pool = self.teams[self.teams['goals_conceded'].notna()]
         tt = app[['team', 'result_time']].drop_duplicates()
         self._team_times = tt.assign(_t_team=_naive(tt['result_time']))[['team', '_t_team']].sort_values('_t_team')
         pt = app[['player_id', 'result_time']]
         self._player_times = pt.assign(_t_pl=_naive(pt['result_time']))[['player_id', '_t_pl']].sort_values('_t_pl')
         self._augmented = set()
         self._build_squads()
+
+    def register_teams(self, teams):
+        """Record causal team-side matchup priors keyed by (match_id, team)."""
+        if teams is None or not len(teams):
+            return
+        t_norm = teams['_team'] if '_team' in teams else teams['team'].map(normalize_team_name)
+        cols = [
+            'prior_lambda', 'elo_lambda', 'elo_team_att', 'elo_team_def',
+            'elo_opp_att', 'elo_opp_def', 'elo_recent5_opp_def', 'elo_recent5_opp_att',
+        ]
+        vals = {c: (pd.to_numeric(teams[c], errors='coerce').to_numpy(float)
+                    if c in teams else np.full(len(teams), np.nan))
+                for c in cols}
+        mids = teams['match_id'].to_numpy()
+        for i, (mid, tn) in enumerate(zip(mids, t_norm.to_numpy())):
+            rec = {}
+            for c in cols:
+                v = vals[c][i]
+                if np.isfinite(v):
+                    rec[c] = float(v)
+            if rec:
+                self._matchup_lookup[(mid, tn)] = rec
+
+    def add_matchup(self, rows):
+        """Attach strictly causal team/opponent matchup priors and Elo ratings."""
+        mids = rows['match_id'].to_numpy()
+        tn = rows['team'].map(normalize_team_name).to_numpy()
+        on = rows['opponent'].map(normalize_team_name).to_numpy()
+        missing_idx = [i for i, (m, t, o) in enumerate(zip(mids, tn, on))
+                       if (m, t) not in self._matchup_lookup or (m, o) not in self._matchup_lookup]
+        if missing_idx and {'team', 'opponent', 'season', 'gameweek', 'is_home'} <= set(rows.columns):
+            sub = rows.iloc[missing_idx]
+            fcols = [c for c in ('team', 'opponent', 'season', 'gameweek', 'is_home',
+                                 'match_id', 'match_date', 'forecast_time', 'result_time')
+                     if c in sub.columns]
+            fix = sub[fcols].drop_duplicates(['match_id', 'team', 'opponent']).copy()
+            # Ensure both sides of every missing fixture exist for opponent joins.
+            mirror = fix.copy()
+            mirror['team'] = fix['opponent'].to_numpy()
+            mirror['opponent'] = fix['team'].to_numpy()
+            mirror['is_home'] = 1 - pd.to_numeric(fix['is_home'], errors='coerce').fillna(0).astype(int)
+            both = pd.concat([fix, mirror], ignore_index=True).drop_duplicates(['match_id', 'team', 'opponent'])
+            min_ft = pd.to_datetime(sub['forecast_time'], utc=True).min()
+            hist = self._team_source[pd.to_datetime(self._team_source['result_time'], utc=True) < min_ft]
+            if len(hist):
+                prepared = CleanSheetModel().prepare_team_features(hist, prediction_fixtures=both)
+                self.register_teams(prepared[prepared['_is_prediction'].astype(bool)])
+
+        out = rows.copy()
+        n = len(rows)
+        arrs = {c: np.full(n, 1.36 if ('_ga' in c or '_gf' in c) else 0.0, dtype=float)
+                for c in MATCHUP_STATIC}
+        for i, (m, t, o) in enumerate(zip(mids, tn, on)):
+            own = self._matchup_lookup.get((m, t))
+            opp = self._matchup_lookup.get((m, o))
+            if own:
+                arrs['match_prior_ga'][i] = own.get('prior_lambda', 1.36)
+                arrs['match_elo_ga'][i] = own.get('elo_lambda', arrs['match_prior_ga'][i])
+                arrs['match_elo_team_att'][i] = own.get('elo_team_att', 0.0)
+                arrs['match_elo_team_def'][i] = own.get('elo_team_def', 0.0)
+                arrs['match_elo_opp_att'][i] = own.get('elo_opp_att', 0.0)
+                arrs['match_elo_opp_def'][i] = own.get('elo_opp_def', 0.0)
+                arrs['match_elo_recent5_opp_def'][i] = own.get('elo_recent5_opp_def', 0.0)
+                arrs['match_elo_recent5_opp_att'][i] = own.get('elo_recent5_opp_att', 0.0)
+            if opp:
+                arrs['match_prior_gf'][i] = opp.get('prior_lambda', 1.36)
+                arrs['match_elo_gf'][i] = opp.get('elo_lambda', arrs['match_prior_gf'][i])
+        for c, v in arrs.items():
+            out[c] = v
+        return out
 
     def add_rest(self, rows):
         """log days since the club's and the player's last result before the deadline.
@@ -525,8 +622,17 @@ class Inputs:
     def build(self, rows, fit=False):
         if self.spec.get('rest') and self.kind == 'player':
             rows = self.data.add_rest(rows)
+        if self.spec.get('matchup') and self.kind == 'player':
+            rows = self.data.add_matchup(rows)
         if fit:
-            cols = self.cols + (REST if self.spec.get('rest') else [])
+            self.mgr = (ManagerFeatureMixin().fit_manager_features(rows)
+                        if any(c.startswith('manager_raw_') for c in rows) else None)
+        if getattr(self, 'mgr', None) is not None:
+            rows = self.mgr.manager_features(rows)
+        if fit:
+            cols = (self.cols
+                    + (REST if self.spec.get('rest') else [])
+                    + (MATCHUP_STATIC if self.spec.get('matchup') else []))
             self.ss = StaticScaler([c for c in cols if c in rows], self.spec.get('ple', 0)).fit(rows)
         X = self.ss.transform(rows)
         raw = self.seqs(rows)
@@ -618,11 +724,18 @@ class EventNet:
         bps, auth = baseline_bps_target(f)
         yel = num(f, 'yellow_cards')
         carded = yel.groupby(f['season']).transform('sum').gt(0) & yel.notna()
+        # Honor DefconModel's post-drift season cutoff (clearances up +40%,
+        # recoveries down -20% from 2024+) with a fallback for tiny test frames.
+        if 'season' in f:
+            recent = f['season'].astype(str) >= DefconModel.TRAIN_FROM_SEASON
+            defcon_recent = recent if recent.any() else pd.Series(True, index=f.index)
+        else:
+            defcon_recent = pd.Series(True, index=f.index)
         expo = minutes / 90
         return np.column_stack([
             expo, num(f, 'goals').fillna(0), num(f, 'assists').fillna(0),
             num(f, 'defcon').fillna(0),
-            (f['defcon_position'].isin(['DEF', 'MID']) & num(f, 'defcon').notna()),
+            (f['defcon_position'].isin(['DEF', 'MID']) & num(f, 'defcon').notna() & defcon_recent),
             num(f, 'saves').fillna(0), num(f, 'is_gk').fillna(0),
             num(f, 'fouls_committed').fillna(0), yel.clip(0, 1).fillna(0), carded,
             np.nan_to_num(bps.to_numpy() / np.maximum(expo, 1 / 90)),
@@ -694,22 +807,38 @@ class TeamNet:
     def __init__(self, data, cfg, length=20):
         self.cfg, self.inp = cfg, Inputs(data, TEAM_STATIC, dict(team=length), kind='team')
 
+    @staticmethod
+    def _offset(frame):
+        """Log matchup prior blending 30/90 strength and opponent-adjusted Elo."""
+        p = pd.to_numeric(frame.get('prior_lambda', pd.Series(1.36, index=frame.index)),
+                          errors='coerce').fillna(1.36).clip(0.3, 4.0)
+        e = pd.to_numeric(frame.get('elo_lambda', p), errors='coerce').fillna(p).clip(0.3, 4.0)
+        return (0.5 * np.log(p) + 0.5 * np.log(e)).to_numpy(np.float32)
+
     def fit(self, team_train):
         f = team_train[team_train['goals_conceded'].notna()].sort_values('forecast_time', kind='stable')
         X, S = self.inp.build(f, fit=True)
-        T = np.column_stack([f['goals_conceded'].to_numpy(), np.full(len(f), np.log(1.35))]).astype(np.float32)
+        T = np.column_stack([f['goals_conceded'].to_numpy(), self._offset(f)]).astype(np.float32)
+        cfg = {'dropout': 0.3, 'wd': 1e-3, **self.cfg, 'n_out': 1, 'bias_init': [0.0]}
         self.nets = train_net(X, S, T, lambda o, t: poisson_dev(o[:, 0] + t[:, 1], t[:, 0]),
-                              {**self.cfg, 'n_out': 2}, valid_split(f), 'team')[0]
+                              cfg, valid_split(f), 'team')[0]
         return self
 
     def predict(self, rows):
         X, S = self.inp.build(rows)
-        return np.exp(predict_nets(self.nets, X, S)[:, :, 0] + np.log(1.35)).mean(0)
+        pred = np.exp(predict_nets(self.nets, X, S)[:, :, 0] + self._offset(rows)).mean(0)
+        return np.clip(pred, 0.2, 5.5)
 
 
 def defcon_r(defcon90, rows):
     """NB r by method of moments on 60+ minute DEF/MID rows, at actual minutes."""
     rows = rows[DefconModel._eligible(rows) & rows['defcon'].notna() & (rows['minutes'] >= 60)]
+    if 'season' in rows:
+        recent = rows[rows['season'].astype(str) >= DefconModel.TRAIN_FROM_SEASON]
+        if len(recent) >= 2:
+            rows = recent
+    if len(rows) < 2:
+        return None
     mu = np.maximum(defcon90.loc[rows.index].to_numpy() * rows['minutes'].to_numpy() / 90, .01)
     y = rows['defcon'].to_numpy()
     phi = np.sum((y - mu) ** 2 / mu) / (len(y) - 1)
@@ -719,12 +848,12 @@ def defcon_r(defcon90, rows):
 # ---------------------------------------------------------------- system
 GRU = {'kind': 'gru', 'layers': 1}
 MINUTES_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.3, 'wd': 1e-3, 'refit': True, **GRU}
-MINUTES_SPEC = {'app': 20, 'cal': 20, 'ple': 8, 'squad': 30, 'wide': True, 'rest': True}
+MINUTES_SPEC = {'app': 20, 'cal': 20, 'ple': 8, 'squad': 30, 'wide': True, 'rest': True, 'matchup': True}
 GRID_CFG = {'seeds': 3, 'lr': 3e-4, 'dropout': 0.3, 'wd': 1e-3, 'refit': True}
 GRID_SPEC = {'app': 20, 'cal': 20, 'squad': 30, 'ple': 8, 'rest': True}
 EVENT_CFG = {'seeds': 3, 'lr': 3e-4, 'refit': True}
-EVENT_PLE = {'app': 20, 'cal': 10, 'team': 10, 'ple': 16}
-EVENT_RAW = {'app': 20, 'cal': 10, 'team': 10}
+EVENT_PLE = {'app': 20, 'cal': 10, 'team': 10, 'ple': 16, 'matchup': True}
+EVENT_RAW = {'app': 20, 'cal': 10, 'team': 10, 'matchup': True}
 
 
 class _RowCache:
@@ -900,4 +1029,5 @@ class NeuralTeam:
     def predict_goals_against(self, rows):
         rows = rows.assign(_team=rows['team'].map(normalize_team_name),
                            _opp=rows['opponent'].map(normalize_team_name))
+        self.system.data.register_teams(rows)
         return self.system.team.predict(rows)

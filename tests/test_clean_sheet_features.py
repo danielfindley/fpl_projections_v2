@@ -755,3 +755,42 @@ def test_rate_models_scale_with_predicted_minutes_and_tune_with_the_same_offset(
                                 n_jobs=1).fit(X, frame['goals'])
     probe_X = np.column_stack([[.5] * 3, log_exposure([90] * 3), log_exposure([90, 45, 15])])
     np.testing.assert_allclose(twin.predict(probe_X), expected, rtol=1e-5)
+
+
+def test_opponent_adjusted_ratings_are_strictly_causal():
+    raw = _dated_history(6)
+    raw.loc[raw['team'].eq('Alpha'), ['goals', 'xg']] = [2, 2.2]
+    raw.loc[raw['team'].eq('Beta'), ['goals', 'xg']] = [0, 0.4]
+    base = CleanSheetModel().prepare_team_features(raw)
+    altered = raw.copy()
+    altered.loc[altered['gameweek'].ge(4), ['goals', 'xg']] = [6, 5.0]
+    revised = CleanSheetModel().prepare_team_features(altered)
+    elo_cols = ['elo_team_att', 'elo_team_def', 'elo_opp_att', 'elo_opp_def',
+                'elo_lambda', 'elo_recent5_opp_def', 'elo_recent5_opp_att']
+    b4 = base[base['gameweek'].eq(4)].sort_values(['team', 'match_id'])[elo_cols]
+    r4 = revised[revised['gameweek'].eq(4)].sort_values(['team', 'match_id'])[elo_cols]
+    np.testing.assert_allclose(b4, r4)
+    # After Alpha outscores Beta in GW1-5, Alpha's attack rating exceeds Beta's.
+    gw6 = base[base['gameweek'].eq(6)].set_index('team')
+    assert gw6.loc['Alpha', 'elo_team_att'] > gw6.loc['Beta', 'elo_team_att']
+
+
+def test_neural_inputs_populate_manager_embeddings_and_matchup_priors(tmp_path):
+    pytest.importorskip('torch')
+    from src.features import compute_rolling_features, MANAGER_EMB_COLS
+    from src.models.neural import Data, Inputs, PLAYER_STATIC
+    raw = _dated_history(8)
+    raw.attrs['data_dir'] = str(tmp_path)
+    df = compute_rolling_features(raw, verbose=False)
+    rng = np.random.default_rng(4)
+    for k in range(10):
+        df[f'manager_raw_{k}'] = rng.normal(size=len(df))
+    df['manager_prior_games'] = 20
+    teams = CleanSheetModel().prepare_team_features(df)
+    data = Data(df, teams)
+    inp = Inputs(data, PLAYER_STATIC, {'app': 5, 'cal': 5, 'team': 5, 'matchup': True})
+    X, _ = inp.build(df[df['minutes'] >= 1], fit=True)
+    # Manager embeddings must no longer be dead zeros inside neural Inputs.
+    mgr_idx = [inp.ss.cols.index(c) for c in MANAGER_EMB_COLS]
+    assert np.abs(X[:, mgr_idx]).max() > 0.1
+    assert 'match_elo_gf' in inp.ss.cols and 'match_prior_gf' in inp.ss.cols

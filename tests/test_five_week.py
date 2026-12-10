@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.five_week import (
     WeekForecast,
@@ -472,3 +473,82 @@ def test_review_grades_the_last_pre_deadline_run_and_matches_names_unambiguously
     })
     hits = FPLPipeline._match_fpl_actuals(['António Silva', 'Bruno Fernandes', 'Silva Junior'], act)
     assert hits == [1, 2, None]
+
+
+def test_simulation_conserves_team_goals_and_adds_baseline_bps_noise():
+    from src.models.bonus import BonusModel
+    n_players = 14
+    frame = pd.DataFrame({
+        'player_id': range(n_players),
+        'player_name': [f'P{i}' for i in range(n_players)],
+        'team': ['Alpha'] * n_players,
+        'opponent': ['Beta'] * n_players,
+        'match_id': [1] * n_players,
+        'season': ['2026/2027'] * n_players,
+        'gameweek': [15] * n_players,
+        'is_home': [1] * n_players,
+        'fpl_position': ['FWD'] * 2 + ['MID'] * 6 + ['DEF'] * 5 + ['GK'],
+        'pred_minutes': [80.] * n_players,
+        'pred_appear_prob': [0.85] * n_players,
+        'pred_team_goals': [1.8] * n_players,
+        'pred_goals_against': [1.0] * n_players,
+        'pred_cs_prob': [np.exp(-1.0)] * n_players,
+        # Unconditional player goal means sum to ~1.9 (> lam=1.8).
+        'pred_exp_goals': [0.55, 0.40] + [0.16] * 6 + [0.05] * 5 + [0.0],
+        'pred_exp_assists': [0.15] * 8 + [0.05] * 5 + [0.0],
+        'pred_exp_defcon': [0.] * n_players,
+        'pred_yellow_prob': [0.] * n_players,
+        'pred_red_prob': [0.] * n_players,
+        'pred_exp_saves': [0.] * n_players,
+        'minutes_roll5': [80.] * n_players,
+        'lifetime_appearances': [20.] * n_players,
+    })
+    model = BonusModel(n_simulations=6000)
+
+    class Baseline:
+        def predict(self, df):
+            # Player 0 has 16 BPS, Player 1 has 15 BPS; others 10.
+            out = np.full(len(df), 10.)
+            out[0], out[1] = 16., 15.
+            return out
+
+    model.baseline_model = Baseline()
+    model.is_fitted = True
+    prob = np.tile([0.15, 0.10, 0.75], (n_players, 1))
+    states = np.tile([0., 25., 85.], (n_players, 1))
+    draws = model.simulate(frame, prob, states, seed=11)
+    # Without Jensen clipping, simulated team player goals conserve lam (~1.8).
+    assert draws['goals'].sum(axis=1).mean() == pytest.approx(1.8, abs=0.06)
+
+    # Zero-goal match: stochastic baseline BPS noise prevents P0 from sweeping 100%.
+    quiet = frame.iloc[:4].copy()
+    quiet['pred_team_goals'] = 0.001
+    quiet['pred_goals_against'] = 0.001
+    quiet['pred_exp_goals'] = 0.0
+    quiet['pred_exp_assists'] = 0.0
+    quiet['fpl_position'] = 'MID'
+    q_draws = model.simulate(quiet, np.tile([0., 0., 1.], (4, 1)),
+                             np.tile([0., 20., 90.], (4, 1)), seed=12)
+    p0_top = (q_draws['bonus'][:, 0] == 3).mean()
+    p1_top = (q_draws['bonus'][:, 1] == 3).mean()
+    assert 0.30 < p0_top < 0.70
+    assert 0.25 < p1_top < 0.65
+
+
+def test_lineup_matcher_drops_non_target_fixtures():
+    from src.lineups import match_lineups
+    predictions = pd.DataFrame({
+        'player_name': ['Bryan Mbeumo', 'Jordan Pickford'],
+        'team': ['Brentford', 'Everton'],
+        'opponent': ['Manchester United', 'Liverpool'],
+    })
+    lineups = pd.DataFrame({
+        'fixture': [0, 0, 1, 2],
+        'team': ['Brentford', 'Everton', 'Brentford', 'Everton'],
+        'player_name': ['Bryan Mbeumo', 'Jordan Pickford', 'Bryan Mbeumo', 'Jordan Pickford'],
+        'is_predicted_starter': [True, True, True, True],
+    })
+    out = match_lineups(lineups, predictions, verbose=False)
+    # Fixture 0 (stale Brentford vs Everton) must be dropped; fixtures 1 & 2 kept.
+    assert set(out['fixture']) == {1, 2}
+    assert out['matched_name'].tolist() == ['Bryan Mbeumo', 'Jordan Pickford']

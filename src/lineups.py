@@ -217,6 +217,28 @@ def match_lineups(lineups: pd.DataFrame, predictions: pd.DataFrame,
     # top-level import would close the cycle
     from .pipeline import normalize_team_name
 
+    # Drop fixtures on RotoWire that are not part of the target slate (e.g., a
+    # prior gameweek's Monday Night Football still listed as confirmed).
+    if 'fixture' in lineups.columns and 'opponent' in predictions.columns:
+        target_pairs = {
+            frozenset((normalize_team_name(t), normalize_team_name(o)))
+            for t, o in zip(predictions['team'], predictions['opponent'])
+            if pd.notna(t) and pd.notna(o)
+        }
+        if target_pairs:
+            drop_fixtures = set()
+            dropped_labels = []
+            for fi, grp in lineups.groupby('fixture'):
+                clubs = sorted({normalize_team_name(t) for t in grp['team'].dropna() if str(t).strip()})
+                if len(clubs) == 2 and frozenset(clubs) not in target_pairs:
+                    drop_fixtures.add(fi)
+                    dropped_labels.append(' vs '.join(clubs))
+            if drop_fixtures:
+                lineups = lineups[~lineups['fixture'].isin(drop_fixtures)].copy()
+                if verbose:
+                    print(f"  Lineup filter: dropped {len(drop_fixtures)} non-target fixture(s): "
+                          + ', '.join(dropped_labels))
+
     preds = predictions[['player_name', 'team']].copy()
     preds['_key'] = preds['player_name'].map(_fold)
     preds['_team'] = preds['team'].map(normalize_team_name)

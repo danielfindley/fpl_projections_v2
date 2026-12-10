@@ -1937,6 +1937,10 @@ with open(r"{temp_result_path}", 'w') as f:
             if defcon_pos in ('DEF', 'MID') and mins >= 60:
                 pts += _safe(row, 'hit_threshold') * FPL_POINTS['defcon']
 
+            # Cards (matches pred_fpl_pts, which subtracts predicted yellow/red)
+            pts += _safe(row, 'yellow_cards') * FPL_POINTS['yellow_card']
+            pts += _safe(row, 'red_cards') * FPL_POINTS['red_card']
+
             # Bonus (actual from data — may not exist)
             bonus = _safe(row, 'bonus')
 
@@ -2083,6 +2087,8 @@ with open(r"{temp_result_path}", 'w') as f:
         result = {
             'mae_ex_bonus': mean_absolute_error(played['actual_pts_ex_bonus'], played['pred_fpl_pts']),
             'mae_inc_bonus': mean_absolute_error(played['actual_fpl_pts'], played['pred_fpl_pts_inc_bonus']),
+            'rmse_ex_bonus': float(np.sqrt(np.mean((played['actual_pts_ex_bonus'] - played['pred_fpl_pts']) ** 2))) if len(played) else None,
+            'rmse_inc_bonus': float(np.sqrt(np.mean((played['actual_fpl_pts'] - played['pred_fpl_pts_inc_bonus']) ** 2))) if len(played) else None,
             'poisson_dev_inc_bonus': poisson_dev_inc,
             'poisson_dev_naive_median': poisson_dev_naive,
             'spearman_inc_bonus': spearman_inc,
@@ -2858,6 +2864,8 @@ with open(r"{temp_result_path}", 'w') as f:
         if isinstance(fpl, dict):
             if fpl.get('mae_inc_bonus') is not None:
                 overall_rows.append({'metric': 'MAE (inc-bonus)', 'score': f"{fpl['mae_inc_bonus']:.4f}"})
+            if fpl.get('rmse_inc_bonus') is not None:
+                overall_rows.append({'metric': 'RMSE (inc-bonus)', 'score': f"{fpl['rmse_inc_bonus']:.4f}"})
             if fpl.get('poisson_dev_inc_bonus') is not None:
                 overall_rows.append({'metric': 'Poisson Deviance', 'score': f"{fpl['poisson_dev_inc_bonus']:.4f}"})
             if fpl.get('spearman_inc_bonus') is not None:
