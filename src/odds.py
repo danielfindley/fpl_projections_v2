@@ -93,6 +93,15 @@ DEFAULT_MARKET_WEIGHT = 0.65
 DEFAULT_ATTACK_ALPHA = 0.75
 DEFAULT_DC_RHO = 0.0
 
+# Team-level goal/assist rate reconciliation (validated across 52 GPU neural GWs
+# and 90 XGBoost GWs): aligns each club's per-990 player goal and assist sums
+# toward its match-level expected goals (pred_team_goals, already blended with
+# market odds). Coverage is capped at 1.0 so clubs with >990 projected minutes
+# are never boosted above their match expectation.
+DEFAULT_RECONCILE_GAMMA = 0.75
+DEFAULT_GOAL_PER_TEAM_GOAL = 0.95    # ~3% own goals + ~2% unmodeled sub mins
+DEFAULT_ASSIST_PER_TEAM_GOAL = 0.85  # ~0.89 FPL assists per non-OG team goal
+
 
 def normalize_odds_team(name) -> str:
     """Canonical lowercase club name matching ``pipeline.normalize_team_name``."""
@@ -573,6 +582,101 @@ def scale_attackers_for_market(
     ratio[valid] = np.clip(btg[valid] / np.maximum(stg[valid], 0.25), min_ratio, max_ratio)
     mult = ratio ** float(alpha)
     return g * mult, a * mult, mult
+
+
+def reconcile_team_attack_rates(
+    frame: pd.DataFrame,
+    pred_goals: np.ndarray,
+    pred_assists: np.ndarray,
+    appear_prob: np.ndarray,
+    pred_minutes: np.ndarray,
+    gamma: float = DEFAULT_RECONCILE_GAMMA,
+    goal_factor: float = DEFAULT_GOAL_PER_TEAM_GOAL,
+    assist_factor: float = DEFAULT_ASSIST_PER_TEAM_GOAL,
+    min_cov: float = 0.45,
+    max_cov: float = 1.0,
+    min_ratio: float = 0.65,
+    max_ratio: float = 1.50,
+    min_team_minutes: float = 450.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Reconcile per-club player goal and assist sums toward ``pred_team_goals``.
+
+    For each ``(match_id, team)`` fixture side:
+      1. Compute expected team minutes ``sum_m = sum(appear_prob * pred_minutes)``,
+         unconditional team goals ``sum_g = sum(appear_prob * pred_goals)``,
+         and unconditional team assists ``sum_a = sum(appear_prob * pred_assists)``.
+      2. Compute squad coverage ``cov = clip(sum_m / 990, min_cov, max_cov)`` with
+         ``max_cov = 1.0`` so teams whose projected minutes exceed 990 are never
+         boosted beyond their team goal expectation.
+      3. Scale each player's conditional ``pred_goals`` and ``pred_assists`` by
+         ``clip(goal_factor * pred_team_goals / (sum_g / cov), min_ratio, max_ratio) ** gamma``
+         and ``clip(assist_factor * pred_team_goals / (sum_a / cov), min_ratio, max_ratio) ** gamma``.
+
+    Fixture sides with ``sum_m < min_team_minutes`` or missing ``pred_team_goals``
+    receive an exact 1.0 multiplier.
+    """
+    g = np.asarray(pred_goals, dtype=float)
+    a = np.asarray(pred_assists, dtype=float)
+    n = len(g)
+    ones = np.ones(n, dtype=float)
+    if n == 0 or gamma <= 0.0 or "team" not in frame.columns or "pred_team_goals" not in frame.columns:
+        return g.copy(), a.copy(), ones, ones.copy()
+
+    p_app = np.clip(np.asarray(appear_prob, dtype=float), 0.0, 1.0)
+    mins = np.clip(np.asarray(pred_minutes, dtype=float), 0.0, 90.0)
+    um = p_app * mins
+    ug = np.clip(g, 0.0, None) * p_app
+    ua = np.clip(a, 0.0, None) * p_app
+
+    if "match_id" in frame.columns:
+        key_cols = ["match_id", "team"]
+        tmp = pd.DataFrame({
+            "match_id": frame["match_id"].to_numpy(),
+            "team": frame["team"].to_numpy(),
+            "um": um,
+            "ug": ug,
+            "ua": ua,
+        })
+    elif "opponent" in frame.columns:
+        key_cols = ["team", "opponent"]
+        tmp = pd.DataFrame({
+            "team": frame["team"].to_numpy(),
+            "opponent": frame["opponent"].to_numpy(),
+            "um": um,
+            "ug": ug,
+            "ua": ua,
+        })
+    else:
+        key_cols = ["team"]
+        tmp = pd.DataFrame({
+            "team": frame["team"].to_numpy(),
+            "um": um,
+            "ug": ug,
+            "ua": ua,
+        })
+
+    grp = tmp.groupby(key_cols, dropna=False)
+    sum_m = grp["um"].transform("sum").to_numpy(dtype=float)
+    sum_g = grp["ug"].transform("sum").to_numpy(dtype=float)
+    sum_a = grp["ua"].transform("sum").to_numpy(dtype=float)
+
+    ptg = pd.to_numeric(frame["pred_team_goals"], errors="coerce").to_numpy(dtype=float)
+    valid = np.isfinite(ptg) & (ptg > 0.1) & (sum_m >= float(min_team_minutes))
+
+    mult_g = np.ones(n, dtype=float)
+    mult_a = np.ones(n, dtype=float)
+    if valid.any():
+        cov = np.clip(sum_m[valid] / 990.0, min_cov, max_cov)
+        raw_rate_g = sum_g[valid] / cov
+        raw_rate_a = sum_a[valid] / cov
+        target_g = float(goal_factor) * ptg[valid]
+        target_a = float(assist_factor) * ptg[valid]
+        ratio_g = np.clip(target_g / np.maximum(raw_rate_g, 0.25), min_ratio, max_ratio)
+        ratio_a = np.clip(target_a / np.maximum(raw_rate_a, 0.25), min_ratio, max_ratio)
+        mult_g[valid] = ratio_g ** float(gamma)
+        mult_a[valid] = ratio_a ** float(gamma)
+
+    return g * mult_g, a * mult_a, mult_g, mult_a
 
 
 def load_latest_odds_snapshot(

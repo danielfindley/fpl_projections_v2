@@ -6,14 +6,18 @@ import pandas as pd
 import pytest
 
 from src.odds import (
+    DEFAULT_ASSIST_PER_TEAM_GOAL,
     DEFAULT_ATTACK_ALPHA,
     DEFAULT_DC_RHO,
+    DEFAULT_GOAL_PER_TEAM_GOAL,
     DEFAULT_MARKET_WEIGHT,
+    DEFAULT_RECONCILE_GAMMA,
     attach_market_odds,
     blend_with_market,
     devig_power,
     invert_dixon_coles,
     normalize_odds_team,
+    reconcile_team_attack_rates,
     scale_attackers_for_market,
     solve_odds_frame,
 )
@@ -301,3 +305,66 @@ def test_poisson_mle_schedule_adjusted_features_are_causal_and_penalize_soft_sch
     for col in ("adj_team_xga_roll5", "adj_opp_xg_roll5", "team_xg_excess", "team_xga_excess"):
         assert col in teams.columns
         assert teams[col].notna().any()
+
+
+def test_reconcile_team_attack_rates_calibration_cov_cap_dgw_and_guard():
+    # Build 3 fixture sides:
+    #  1) FavClub (match 1): 11 starters * 90 = 990 mins, raw sum_g = 1.60, sum_a = 1.20, pred_tg = 2.00
+    #  2) OverMinClub (match 1): 12 players * 90 = 1080 mins (>990!), raw sum_g = 1.20, sum_a = 1.00, pred_tg = 1.00
+    #     Because cov is capped at 1.0, OverMinClub MUST be scaled DOWN (never boosted by 1080/990).
+    #  3) FavClub DGW fixture 2 (match 2): same club, different match_id, pred_tg = 1.20 -> independent group.
+    #  4) SparseClub (match 3): only 2 players * 90 = 180 mins (<450 guard) -> exact 1.0 multiplier.
+    rows = []
+    for i in range(11):
+        rows.append({"match_id": 1, "team": "FavClub", "pred_team_goals": 2.00,
+                     "g": 1.60 / 11, "a": 1.20 / 11, "p_app": 1.0, "mins": 90.0})
+    for i in range(12):
+        rows.append({"match_id": 1, "team": "OverMinClub", "pred_team_goals": 1.00,
+                     "g": 1.20 / 12, "a": 1.00 / 12, "p_app": 1.0, "mins": 90.0})
+    for i in range(11):
+        rows.append({"match_id": 2, "team": "FavClub", "pred_team_goals": 1.20,
+                     "g": 1.60 / 11, "a": 1.20 / 11, "p_app": 1.0, "mins": 90.0})
+    for i in range(2):
+        rows.append({"match_id": 3, "team": "SparseClub", "pred_team_goals": 2.00,
+                     "g": 0.20, "a": 0.15, "p_app": 1.0, "mins": 90.0})
+    df = pd.DataFrame(rows)
+
+    g_rec, a_rec, mg, ma = reconcile_team_attack_rates(
+        df, df["g"].to_numpy(), df["a"].to_numpy(), df["p_app"].to_numpy(), df["mins"].to_numpy(),
+        gamma=DEFAULT_RECONCILE_GAMMA,
+    )
+    # 1) FavClub match 1 lifted toward 0.95*2.00=1.90 goals and 0.85*2.00=1.70 assists with gamma=0.75
+    m1 = (df["match_id"] == 1) & (df["team"] == "FavClub")
+    assert np.allclose(mg[m1], (DEFAULT_GOAL_PER_TEAM_GOAL * 2.00 / 1.60) ** DEFAULT_RECONCILE_GAMMA)
+    assert np.allclose(ma[m1], (DEFAULT_ASSIST_PER_TEAM_GOAL * 2.00 / 1.20) ** DEFAULT_RECONCILE_GAMMA)
+
+    # 2) OverMinClub (1080 mins > 990) MUST have cov=1.0 (not 1080/990), so scaled strictly down
+    m2 = (df["match_id"] == 1) & (df["team"] == "OverMinClub")
+    assert np.allclose(mg[m2], (DEFAULT_GOAL_PER_TEAM_GOAL * 1.00 / 1.20) ** DEFAULT_RECONCILE_GAMMA)
+    assert np.all(mg[m2] < 1.0) and np.all(ma[m2] < 1.0)
+
+    # 3) FavClub DGW match 2 reconciled independently downward (pred_tg=1.20 < raw 1.60)
+    m3 = (df["match_id"] == 2) & (df["team"] == "FavClub")
+    assert np.allclose(mg[m3], (DEFAULT_GOAL_PER_TEAM_GOAL * 1.20 / 1.60) ** DEFAULT_RECONCILE_GAMMA)
+    assert np.all(mg[m3] < 1.0)
+
+    # 4) SparseClub (<450 mins) left untouched at exact 1.0
+    m4 = df["team"] == "SparseClub"
+    assert np.allclose(mg[m4], 1.0) and np.allclose(ma[m4], 1.0)
+    assert np.allclose(g_rec[m4], df.loc[m4, "g"].to_numpy())
+
+    # 5) Full gamma=1.0 hits exact 0.95*ptg and 0.85*ptg team sums on FavClub match 1
+    g1, a1, _, _ = reconcile_team_attack_rates(
+        df, df["g"].to_numpy(), df["a"].to_numpy(), df["p_app"].to_numpy(), df["mins"].to_numpy(),
+        gamma=1.0,
+    )
+    assert np.isclose(g1[m1].sum(), DEFAULT_GOAL_PER_TEAM_GOAL * 2.00)
+    assert np.isclose(a1[m1].sum(), DEFAULT_ASSIST_PER_TEAM_GOAL * 2.00)
+
+    # 6) gamma=0.0 is an exact no-op
+    g0, a0, mg0, ma0 = reconcile_team_attack_rates(
+        df, df["g"].to_numpy(), df["a"].to_numpy(), df["p_app"].to_numpy(), df["mins"].to_numpy(),
+        gamma=0.0,
+    )
+    assert np.allclose(mg0, 1.0) and np.allclose(ma0, 1.0)
+    assert np.allclose(g0, df["g"].to_numpy()) and np.allclose(a0, df["a"].to_numpy())

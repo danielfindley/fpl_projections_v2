@@ -18,10 +18,12 @@ from .experiment_log import log_experiment, get_history, get_best_run, log_predi
 from .odds import (
     DEFAULT_ATTACK_ALPHA,
     DEFAULT_MARKET_WEIGHT,
+    DEFAULT_RECONCILE_GAMMA,
     attach_market_odds,
     blend_with_market,
     fetch_live_odds,
     load_latest_odds_snapshot,
+    reconcile_team_attack_rates,
     refresh_football_data_odds,
     scale_attackers_for_market,
     solve_odds_frame,
@@ -147,6 +149,7 @@ class FPLPipeline:
         self.model_backend = MODEL_BACKEND
         self.market_odds_weight = DEFAULT_MARKET_WEIGHT
         self.market_attack_alpha = DEFAULT_ATTACK_ALPHA
+        self.team_reconcile_gamma = DEFAULT_RECONCILE_GAMMA
         self.last_odds = None
         self._last_odds_gameweek = None
         self._last_market_odds_matched = 0
@@ -1743,19 +1746,34 @@ with open(r"{temp_result_path}", 'w') as f:
         test['pred_goals_against'] = self._map_team_prediction(test, teams, against)
         test['pred_team_goals'] = self._map_team_prediction(test, teams, against, opponent=True)
         test['pred_cs_prob'] = np.exp(-test['pred_goals_against'])
-        attack_mult = np.ones(len(test), dtype=float)
-        if neural and self.market_odds_weight > 0 and self.market_attack_alpha > 0 and against is not against_stats:
+        metrics, pred_store, model_samples = {}, {}, {}
+        if not neural:
+            for name in ('goals', 'assists', 'defcon', 'saves'):
+                fitted[name] = self._fit_model(name, train, self.tuned_params.get(name, {}))
+            fitted = self._with_neural_events(fitted, train)
+        goals_mult = np.ones(len(test), dtype=float)
+        assists_mult = np.ones(len(test), dtype=float)
+        raw_ga_cache = {}
+        if self.team_reconcile_gamma > 0:
+            raw_ga_cache['goals'] = self._model_predict('goals', fitted['goals'], test)
+            raw_ga_cache['assists'] = self._model_predict('assists', fitted['assists'], test)
+            _, _, goals_mult, assists_mult = reconcile_team_attack_rates(
+                test,
+                raw_ga_cache['goals'],
+                raw_ga_cache['assists'],
+                np.ones(len(test), dtype=float),
+                test['pred_minutes'].to_numpy(dtype=float),
+                gamma=self.team_reconcile_gamma,
+            )
+        elif neural and self.market_odds_weight > 0 and self.market_attack_alpha > 0 and against is not against_stats:
             stats_tg = self._map_team_prediction(test, teams, against_stats, opponent=True)
             _, _, attack_mult = scale_attackers_for_market(
                 np.ones(len(test)), np.ones(len(test)),
                 test['pred_team_goals'].to_numpy(), stats_tg,
                 alpha=self.market_attack_alpha,
             )
-        metrics, pred_store, model_samples = {}, {}, {}
-        if not neural:
-            for name in ('goals', 'assists', 'defcon', 'saves'):
-                fitted[name] = self._fit_model(name, train, self.tuned_params.get(name, {}))
-            fitted = self._with_neural_events(fitted, train)
+            goals_mult = attack_mult
+            assists_mult = attack_mult
         for name in ('minutes', 'goals', 'assists', 'defcon', 'saves'):
             if name == 'saves':
                 target_rows = test[test['is_gk'] == 1]
@@ -1768,9 +1786,14 @@ with open(r"{temp_result_path}", 'w') as f:
             if target_rows.empty:
                 continue
             actual = target_rows[fitted[name].TARGET].fillna(0).to_numpy()
-            predicted = self._model_predict(name, fitted[name], target_rows)
-            if neural and name in ('goals', 'assists') and len(target_rows) == len(attack_mult):
-                predicted = predicted * attack_mult
+            if name in raw_ga_cache and len(target_rows) == len(test):
+                predicted = raw_ga_cache[name]
+            else:
+                predicted = self._model_predict(name, fitted[name], target_rows)
+            if name == 'goals' and len(target_rows) == len(goals_mult):
+                predicted = predicted * goals_mult
+            elif name == 'assists' and len(target_rows) == len(assists_mult):
+                predicted = predicted * assists_mult
             pred_store[name] = {'index': target_rows.index, 'y_pred': predicted, 'y_test': actual}
             if name == 'saves':
                 train_rows = int(train['is_gk'].eq(1).sum())
@@ -1826,9 +1849,9 @@ with open(r"{temp_result_path}", 'w') as f:
             fitted['cards'] = CardsModel(**self.tuned_params.get('cards', {})).fit(train, verbose=False)
             fitted['bonus'] = BonusModel(n_simulations=self.n_sims).fit(train, verbose=False)
         test = self._predict_player_components(test, fitted)
-        if neural and len(test) == len(attack_mult) and not np.allclose(attack_mult, 1.0):
-            test['pred_exp_goals'] = test['pred_exp_goals'].to_numpy() * attack_mult
-            test['pred_exp_assists'] = test['pred_exp_assists'].to_numpy() * attack_mult
+        if len(test) == len(goals_mult) and (not np.allclose(goals_mult, 1.0) or not np.allclose(assists_mult, 1.0)):
+            test['pred_exp_goals'] = test['pred_exp_goals'].to_numpy(dtype=float) * goals_mult
+            test['pred_exp_assists'] = test['pred_exp_assists'].to_numpy(dtype=float) * assists_mult
         # Bound memory by processing one deadline at a time; no files/live API calls.
         for _, batch in test.groupby('forecast_time', sort=True):
             probability, state_minutes = fitted['minutes'].predict_distribution(batch, appear_prob=np.ones(len(batch)))
@@ -2485,7 +2508,24 @@ with open(r"{temp_result_path}", 'w') as f:
                       "DefCon uses their FotMob position fallback")
 
         test_df = self._predict_player_components(test_df, self.models)
-        if (self.model_backend == 'neural'
+        if self.team_reconcile_gamma > 0:
+            g_rec, a_rec, mult_g, mult_a = reconcile_team_attack_rates(
+                test_df,
+                test_df['pred_exp_goals'].to_numpy(dtype=float),
+                test_df['pred_exp_assists'].to_numpy(dtype=float),
+                test_df['pred_appear_prob'].to_numpy(dtype=float),
+                test_df['pred_minutes'].to_numpy(dtype=float),
+                gamma=self.team_reconcile_gamma,
+            )
+            test_df['pred_exp_goals'] = g_rec
+            test_df['pred_exp_assists'] = a_rec
+            if verbose:
+                print(
+                    f"  Team G/A reconciliation (gamma={self.team_reconcile_gamma:.2f}): "
+                    f"goals {mult_g.min():.2f}x–{mult_g.max():.2f}x (mean {mult_g.mean():.3f}x), "
+                    f"assists {mult_a.min():.2f}x–{mult_a.max():.2f}x (mean {mult_a.mean():.3f}x)"
+                )
+        elif (self.model_backend == 'neural'
                 and self.market_odds_weight > 0
                 and self.market_attack_alpha > 0
                 and self._last_market_odds_matched > 0):
@@ -3209,6 +3249,7 @@ with open(r"{temp_result_path}", 'w') as f:
             'model_backend': self.model_backend,
             'market_odds_weight': float(self.market_odds_weight),
             'market_attack_alpha': float(self.market_attack_alpha),
+            'team_reconcile_gamma': float(self.team_reconcile_gamma),
             'market_odds_team_sides': int(getattr(self, '_last_market_odds_matched', 0)),
         }
         with open(run_dir / 'meta.json', 'w') as f:
