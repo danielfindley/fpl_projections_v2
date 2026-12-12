@@ -502,7 +502,8 @@ class MinutesModel:
         if appear_prob is None:
             appear_prob = self.predict_appear_proba(df) if self.appear_is_fitted else np.ones(len(df))
         appear = np.clip(np.asarray(appear_prob, dtype=float), 0, 1)
-        p60_joint = appear * np.clip(self.classifier.predict_proba(df), 0, 1)
+        p60_cond = np.clip(self.classifier.predict_proba(df), 0, 1)
+        p60_joint = appear * p60_cond
         if lineup_p_start is not None:
             lineup = np.asarray(lineup_p_start, dtype=float)
             have = np.isfinite(lineup)
@@ -520,18 +521,26 @@ class MinutesModel:
                 def_mask = pd.to_numeric(df['is_def'], errors='coerce').fillna(0).eq(1)
                 pos = pos.where(pos.isin(['GK', 'DEF', 'MID', 'FWD']), np.where(def_mask, 'DEF', ''))
             pos_arr = pos.to_numpy()
-            p60_by_pos = np.array(
-                [POSITION_P60_GIVEN_START.get(str(p), base_p60) for p in pos_arr],
-                dtype=float,
-            )
-            feed_sixty = starts * p60_by_pos
-            p60_joint = np.where(have,
-                (1 - lineup_weight) * p60_joint + lineup_weight * feed_sixty, p60_joint)
             # The hedge applies to who starts, not who plays: a listed starter
             # appears, so appearance takes the feed's floor unblended.
             starter_floor = np.where(pos_arr == 'GK', LISTED_GK_STARTER_APPEAR, LISTED_STARTER_APPEAR)
             appear = np.where(have,
                 np.maximum(appear, np.minimum(starts, starter_floor)), appear)
+            p60_by_pos = np.array(
+                [POSITION_P60_GIVEN_START.get(str(p), base_p60) for p in pos_arr],
+                dtype=float,
+            )
+            # Never pull nailed GK/DEF starters below their own model appear * p60_cond
+            # when the feed confirms them in the XI.
+            is_def_gk = np.isin(pos_arr, ['GK', 'DEF'])
+            p60_by_pos = np.where(
+                is_def_gk,
+                np.maximum(p60_by_pos, np.clip(appear * p60_cond, 0.0, 0.985)),
+                p60_by_pos,
+            )
+            feed_sixty = starts * p60_by_pos
+            p60_joint = np.where(have,
+                (1 - lineup_weight) * p60_joint + lineup_weight * feed_sixty, p60_joint)
         if cap_keepers and 'is_gk' in df:
             keeper = pd.to_numeric(df['is_gk'], errors='coerce').fillna(0).eq(1).to_numpy()
             appear = np.where(keeper, np.minimum(appear, p60_joint / GK_SIXTY_GIVEN_APPEAR), appear)

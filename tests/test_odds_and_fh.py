@@ -419,6 +419,24 @@ def test_minutes_position_p60_and_gk_floor_preserve_valid_simplex():
     assert prob_std[1, 2] > prob_std[2, 2]
     assert np.isclose(prob_std[2, 2], prob_std[3, 2])
 
+    # Nailed GK/DEF ironman (e.g. Gabriel: appear=0.976, p60_cond=0.984 -> p60=0.960)
+    # must NOT be pulled down to 0.94 when RotoWire confirms them as a starter.
+    iron_model = MinutesModel()
+    iron_model.is_fitted = True
+    iron_model.classifier = SimpleNamespace(predict_proba=lambda f: np.full(len(f), 0.984))
+    iron_model.starter_model = SimpleNamespace(predict=lambda f: np.full(len(f), 89.5))
+    iron_model.sub_model = SimpleNamespace(predict=lambda f: np.full(len(f), 20.0))
+    prob_iron, _ = iron_model.predict_distribution(
+        frame, appear_prob=np.full(4, 0.976), lineup_p_start=np.ones(4),
+        lineup_weight=0.7, cap_keepers=True,
+    )
+    assert np.all(prob_iron >= 0.0)
+    np.testing.assert_allclose(prob_iron.sum(axis=1), 1.0)
+    # DEF preserves full 0.976 * 0.984 = 0.9604 instead of shrinking toward 0.94
+    np.testing.assert_allclose(prob_iron[1, 2], 0.976 * 0.984, atol=1e-6)
+    # GK blends raw 0.9604 with its 0.985 starter p60 floor (never dragged down)
+    np.testing.assert_allclose(prob_iron[0, 2], 0.3 * (0.976 * 0.984) + 0.7 * 0.985, atol=1e-6)
+
 
 def test_defcon_points_awarded_for_sub_60_appearances_but_not_dnp():
     from src.models.bonus import score_simulations
