@@ -503,3 +503,111 @@ def test_compute_defcon_regime_scale_is_causal_and_position_specific():
     # 3) Below min_total_rows threshold returns exact 1.0 no-op
     tiny_post = compute_defcon_regime_scale(train, min_total_rows=1000)
     assert tiny_post == {"DEF": 1.0, "MID": 1.0}
+
+
+def test_atgs_parse_match_and_power_devig_blend():
+    from src.odds import (
+        DEFAULT_ATGS_WEIGHT,
+        attach_atgs_odds,
+        blend_atgs_goals,
+        parse_atgs_event_payload,
+    )
+
+    # 1) Parse one realistic Odds API payload (3 UK books including betfair_ex_uk + 1-book outlier)
+    payload = {
+        "home_team": "Coventry City",
+        "away_team": "Aston Villa",
+        "commence_time": "2026-12-13T16:30:00Z",
+        "bookmakers": [
+            {
+                "key": "betfair_ex_uk",
+                "markets": [{
+                    "key": "player_goal_scorer_anytime",
+                    "outcomes": [
+                        {"name": "Yes", "description": "Nicolas Jackson", "price": 2.14},
+                        {"name": "Yes", "description": "Emiliano Buendia Stati", "price": 3.00},
+                        {"name": "Yes", "description": "Alysson Edward", "price": 3.40},
+                        {"name": "Yes", "description": "Johan Manzambi", "price": 3.40},
+                        {"name": "Yes", "description": "Joao Victor Gomes da Silva", "price": 7.00},
+                        {"name": "Yes", "description": "Matty Cash", "price": 10.00},
+                        {"name": "Yes", "description": "Pau Torres", "price": 12.00},
+                        {"name": "Yes", "description": "Brian Madjo", "price": 2.15},
+                    ],
+                }],
+            },
+            {
+                "key": "williamhill",
+                "markets": [{
+                    "key": "player_goal_scorer_anytime",
+                    "outcomes": [
+                        {"name": "Yes", "description": "Nicolas Jackson", "price": 2.05},
+                        {"name": "Yes", "description": "Emiliano Buendia Stati", "price": 2.95},
+                        {"name": "Yes", "description": "Alysson Edward", "price": 2.80},
+                        {"name": "Yes", "description": "Johan Manzambi", "price": 3.25},
+                        {"name": "Yes", "description": "Joao Victor Gomes da Silva", "price": 5.50},
+                        {"name": "Yes", "description": "Matty Cash", "price": 11.00},
+                        {"name": "Yes", "description": "Pau Torres", "price": 11.50},
+                        {"name": "Yes", "description": "Brian Madjo", "price": 2.15},
+                        {"name": "Yes", "description": "Thin Outlier", "price": 1.50},
+                    ],
+                }],
+            },
+        ],
+    }
+    atgs = parse_atgs_event_payload(payload, season="2026/2027")
+    assert not atgs.empty
+    assert set(atgs["home_norm"]) == {"coventry city"}
+    assert set(atgs["away_norm"]) == {"aston villa"}
+    nj = atgs[atgs["raw_player_name"] == "Nicolas Jackson"].iloc[0]
+    assert nj["n_books"] == 2 and np.isclose(nj["bf_back_odds"], 2.14)
+    assert np.isclose(nj["med_odds"], 2.095)
+
+    # 2) Attach onto Villa frame: full legal names must match cleanly, 1-book non-Betfair outlier filtered
+    villa = pd.DataFrame([
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "GK",  "player_name": "Zion Suzuki",      "pred_appear_prob": 0.99, "pred_minutes": 89.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.001},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "FWD", "player_name": "Nicolas Jackson",  "pred_appear_prob": 0.95, "pred_minutes": 78.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.36},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "MID", "player_name": "Emiliano Buendía", "pred_appear_prob": 0.95, "pred_minutes": 76.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.18},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "MID", "player_name": "Alysson Edward",   "pred_appear_prob": 0.95, "pred_minutes": 74.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.20},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "MID", "player_name": "Johan Manzambi",   "pred_appear_prob": 0.95, "pred_minutes": 72.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.20},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "MID", "player_name": "João Gomes",       "pred_appear_prob": 0.95, "pred_minutes": 75.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.05},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "DEF", "player_name": "Matty Cash",       "pred_appear_prob": 0.95, "pred_minutes": 82.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.04},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "DEF", "player_name": "Pau Torres",       "pred_appear_prob": 0.95, "pred_minutes": 88.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.04},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "DEF", "player_name": "Ian Maatsen",      "pred_appear_prob": 0.95, "pred_minutes": 85.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.05},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "DEF", "player_name": "Victor Lindelöf",  "pred_appear_prob": 0.95, "pred_minutes": 88.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.03},
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "MID", "player_name": "Boubacar Kamara",  "pred_appear_prob": 0.95, "pred_minutes": 74.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.04},
+        # Benched striker (25' cameo) with starter-priced ATGS line (2.15)
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "FWD", "player_name": "Brian Madjo",      "pred_appear_prob": 0.80, "pred_minutes": 25.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.12},
+        # Single-book non-Betfair outlier must NOT match
+        {"match_id": 1, "team": "Aston Villa", "opponent": "Coventry", "is_home": 0, "fpl_position": "MID", "player_name": "Thin Outlier",     "pred_appear_prob": 0.50, "pred_minutes": 20.0, "pred_team_goals": 1.80, "pred_exp_goals": 0.05},
+    ])
+    attached = attach_atgs_odds(villa, atgs, min_books=2, verbose=False)
+    # Full legal names matched: Buendía, João Gomes, Jackson, Madjo
+    for nm in ("Nicolas Jackson", "Emiliano Buendía", "João Gomes", "Brian Madjo"):
+        assert pd.notna(attached.loc[attached["player_name"] == nm, "mkt_atgs_odds"].iloc[0]), f"Failed to match {nm}"
+    assert pd.isna(attached.loc[attached["player_name"] == "Thin Outlier", "mkt_atgs_odds"].iloc[0])
+
+    # 3) Power-devigged blend lifts Jackson (0.36 -> >0.42), keeps GK untouched, scales benched Madjo by minutes!
+    g_raw = attached["pred_exp_goals"].to_numpy(float)
+    g_new, n_blended, n_sides = blend_atgs_goals(
+        attached, g_raw,
+        attached["pred_appear_prob"].to_numpy(float),
+        attached["pred_minutes"].to_numpy(float),
+        weight=DEFAULT_ATGS_WEIGHT,
+    )
+    assert n_sides == 1 and n_blended == 8
+    idx_gk = attached.index[attached["player_name"] == "Zion Suzuki"][0]
+    idx_nj = attached.index[attached["player_name"] == "Nicolas Jackson"][0]
+    idx_eb = attached.index[attached["player_name"] == "Emiliano Buendía"][0]
+    idx_bm = attached.index[attached["player_name"] == "Brian Madjo"][0]
+    assert np.isclose(g_new[idx_gk], g_raw[idx_gk])          # GK untouched
+    assert g_new[idx_nj] > g_raw[idx_nj] + 0.03              # Jackson lifted significantly
+    assert g_new[idx_eb] > g_raw[idx_eb] + 0.02              # Buendía lifted
+    assert g_new[idx_bm] < g_new[idx_nj] * 0.45              # Benched 25' Madjo scaled cleanly by minutes!
+
+    # 4) weight=0 is exact no-op
+    g_noop, nb0, ns0 = blend_atgs_goals(
+        attached, g_raw, attached["pred_appear_prob"].to_numpy(float),
+        attached["pred_minutes"].to_numpy(float), weight=0.0,
+    )
+    assert nb0 == 0 and ns0 == 0
+    np.testing.assert_allclose(g_noop, g_raw)
