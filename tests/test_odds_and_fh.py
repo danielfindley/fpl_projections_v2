@@ -368,3 +368,120 @@ def test_reconcile_team_attack_rates_calibration_cov_cap_dgw_and_guard():
     )
     assert np.allclose(mg0, 1.0) and np.allclose(ma0, 1.0)
     assert np.allclose(g0, df["g"].to_numpy()) and np.allclose(a0, df["a"].to_numpy())
+
+
+def test_minutes_position_p60_and_gk_floor_preserve_valid_simplex():
+    from types import SimpleNamespace
+    from src.models.minutes import (
+        LISTED_GK_STARTER_APPEAR,
+        LISTED_STARTER_APPEAR,
+        POSITION_P60_GIVEN_START,
+        MinutesModel,
+    )
+
+    model = MinutesModel()
+    model.is_fitted = True
+    model.classifier = SimpleNamespace(predict_proba=lambda frame: np.full(len(frame), 0.5))
+    model.starter_model = SimpleNamespace(predict=lambda frame: np.full(len(frame), 88.0))
+    model.sub_model = SimpleNamespace(predict=lambda frame: np.full(len(frame), 20.0))
+
+    frame = pd.DataFrame({
+        "fpl_position": ["GK", "DEF", "MID", "FWD"],
+        "is_gk": [1, 0, 0, 0],
+        "is_def": [0, 1, 0, 0],
+    })
+    # Full lineup weight (1.0): exact position p60_given_start & GK 0.99 appear floor
+    prob_full, _ = model.predict_distribution(
+        frame, appear_prob=np.full(4, 0.2), lineup_p_start=np.ones(4),
+        lineup_weight=1.0, cap_keepers=True,
+    )
+    assert np.all(prob_full >= -1e-12)
+    np.testing.assert_allclose(prob_full.sum(axis=1), 1.0)
+    np.testing.assert_allclose(
+        prob_full[:, 2],
+        [POSITION_P60_GIVEN_START["GK"], POSITION_P60_GIVEN_START["DEF"],
+         POSITION_P60_GIVEN_START["MID"], POSITION_P60_GIVEN_START["FWD"]],
+    )
+    np.testing.assert_allclose(
+        1.0 - prob_full[:, 0],
+        [LISTED_GK_STARTER_APPEAR, LISTED_STARTER_APPEAR,
+         LISTED_STARTER_APPEAR, LISTED_STARTER_APPEAR],
+    )
+
+    # Standard 0.7 lineup weight with keeper cap: still valid non-negative simplex
+    prob_std, _ = model.predict_distribution(
+        frame, appear_prob=np.array([0.95, 0.90, 0.90, 0.90]),
+        lineup_p_start=np.ones(4), lineup_weight=0.7, cap_keepers=True,
+    )
+    assert np.all(prob_std >= 0.0)
+    np.testing.assert_allclose(prob_std.sum(axis=1), 1.0)
+    # DEF 60+ strictly exceeds MID/FWD 60+ under identical history
+    assert prob_std[1, 2] > prob_std[2, 2]
+    assert np.isclose(prob_std[2, 2], prob_std[3, 2])
+
+
+def test_defcon_points_awarded_for_sub_60_appearances_but_not_dnp():
+    from src.models.bonus import score_simulations
+    from src.pipeline import FPL_POINTS
+
+    # 4 players: DEF(50', dc=10 -> 2), MID(50', dc=12 -> 2), DEF(0', dc=10 -> 0), FWD(50', dc=12 -> 0)
+    frame = pd.DataFrame({
+        "fpl_position": ["DEF", "MID", "DEF", "FWD"],
+        "defcon_position": ["DEF", "MID", "DEF", "FWD"],
+    })
+    sims = {
+        "minutes": np.array([[50.0, 50.0, 0.0, 50.0]]),
+        "goals": np.zeros((1, 4)),
+        "assists": np.zeros((1, 4)),
+        "cs": np.zeros((1, 4)),
+        "goals_against": np.zeros((1, 4)),
+        "saves": np.zeros((1, 4)),
+        "defcon": np.array([[10.0, 12.0, 10.0, 12.0]]),
+        "bonus": np.zeros((1, 4)),
+        "yellows": np.zeros((1, 4)),
+        "reds": np.zeros((1, 4)),
+    }
+    scored = score_simulations(frame, sims, FPL_POINTS)
+    np.testing.assert_allclose(scored["exp_defcon_pts"].mean(axis=0), [2.0, 2.0, 0.0, 0.0])
+
+
+def test_compute_defcon_regime_scale_is_causal_and_position_specific():
+    from src.models.neural import compute_defcon_regime_scale
+
+    # 1) Pre-2025/26 training window returns exact 1.0 no-op
+    pre = pd.DataFrame({
+        "season": ["2024/2025"] * 500,
+        "defcon_position": ["DEF"] * 250 + ["MID"] * 250,
+        "minutes": [90.0] * 500,
+        "defcon": [6.5] * 250 + [9.0] * 250,
+    })
+    assert compute_defcon_regime_scale(pre) == {"DEF": 1.0, "MID": 1.0}
+
+    # 2) Mixed 2023/24-2025/26 window with shift: DEF +10% in 25/26, MID -4% in 25/26.
+    #    Include ineligible GK/FWD rows and <60' cameos that must be ignored.
+    rows = []
+    # 2024/2025: 200 DEF at 7.0/90, 200 MID at 9.0/90
+    for _ in range(200):
+        rows.append({"season": "2024/2025", "defcon_position": "DEF", "minutes": 90.0, "defcon": 7.0})
+        rows.append({"season": "2024/2025", "defcon_position": "MID", "minutes": 90.0, "defcon": 9.0})
+    # 2025/2026: 250 DEF at 7.7/90, 250 MID at 8.64/90
+    for _ in range(250):
+        rows.append({"season": "2025/2026", "defcon_position": "DEF", "minutes": 90.0, "defcon": 7.7})
+        rows.append({"season": "2025/2026", "defcon_position": "MID", "minutes": 90.0, "defcon": 8.64})
+    # Noise rows that MUST be excluded (<60' cameo, FWD, pre-2023/24 season)
+    for _ in range(100):
+        rows.append({"season": "2025/2026", "defcon_position": "DEF", "minutes": 30.0, "defcon": 20.0})
+        rows.append({"season": "2025/2026", "defcon_position": "FWD", "minutes": 90.0, "defcon": 20.0})
+        rows.append({"season": "2022/2023", "defcon_position": "DEF", "minutes": 90.0, "defcon": 1.0})
+
+    train = pd.DataFrame(rows)
+    scales = compute_defcon_regime_scale(train)
+    expected_def = 7.7 / ((200 * 7.0 + 250 * 7.7) / 450)
+    expected_mid = 8.64 / ((200 * 9.0 + 250 * 8.64) / 450)
+    assert np.isclose(scales["DEF"], expected_def, atol=1e-6)
+    assert np.isclose(scales["MID"], expected_mid, atol=1e-6)
+    assert scales["DEF"] > 1.0 and scales["MID"] < 1.0
+
+    # 3) Below min_total_rows threshold returns exact 1.0 no-op
+    tiny_post = compute_defcon_regime_scale(train, min_total_rows=1000)
+    assert tiny_post == {"DEF": 1.0, "MID": 1.0}

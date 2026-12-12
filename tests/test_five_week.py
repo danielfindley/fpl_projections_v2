@@ -195,7 +195,8 @@ def test_minutes_mixture_has_no_sixty_minute_expectation_cliff():
     assert (scored.loc[[1, 3], 'exp_cs_pts'] > 0).all()
     np.testing.assert_allclose(scored['exp_total_pts'], draws['total_points'].mean(axis=0))
     probability, _ = model.predict_distribution(frame, lineup_p_start=np.ones(4), lineup_weight=1.)
-    np.testing.assert_allclose(probability[:, 2], .9)  # start != 60+
+    # _match_forecast has [FWD, DEF, FWD, DEF]: DEF starters hit 60+ more often than FWD.
+    np.testing.assert_allclose(probability[:, 2], [.9, .94, .9, .94])
 
 
 def test_chart_consumes_saved_totals_and_dgw_sum_without_resampling(tmp_path):
@@ -365,14 +366,14 @@ def test_lineup_probability_is_joint_and_availability_is_applied_once():
         frame, appear_prob=np.full(4, .2), lineup_p_start=np.ones(4),
         lineup_weight=1., availability=np.array([1., .5, 0., 1.]))
     np.testing.assert_allclose(probability[0], [.05, .05, .9])
-    np.testing.assert_allclose(probability[1], [.525, .025, .45])
+    np.testing.assert_allclose(probability[1], [.525, .005, .47])
     np.testing.assert_allclose(probability[2], [1., 0., 0.])
     np.testing.assert_allclose(probability.sum(axis=1), 1.)
     # The weight hedges who starts, not whether a listed starter plays.
     hedged, _ = model.predict_distribution(
         frame, appear_prob=np.full(4, .2), lineup_p_start=np.ones(4), lineup_weight=.7)
     np.testing.assert_allclose(1 - hedged[:, 0], .95)
-    np.testing.assert_allclose(hedged[:, 2], .3 * .2 * .5 + .7 * .9)
+    np.testing.assert_allclose(hedged[:, 2], .3 * .2 * .5 + .7 * np.array([.9, .94, .9, .94]))
 
 
 def test_bonus_baseline_removes_shared_penalties_before_simulation():

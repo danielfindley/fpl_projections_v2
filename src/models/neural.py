@@ -831,6 +831,54 @@ class TeamNet:
         return np.clip(pred, 0.2, 5.5)
 
 
+DEFCON_REGIME_SEASON = '2025/2026'
+
+
+def compute_defcon_regime_scale(train: pd.DataFrame,
+                                regime_season: str = DEFCON_REGIME_SEASON,
+                                min_total_rows: int = 400,
+                                min_pos_rows: int = 150) -> dict[str, float]:
+    """Strictly causal post-2025/26 DEF/MID DefCon counting-scale calibration.
+
+    Opta/FotMob clearances jumped ~40% from 2025/26 (lifting DEF CBIT from
+    6.53 in 2023/24 to 7.53-7.61) while MID recoveries fell ~17%. Keeping
+    2023/24-2024/25 in EventNet preserves multi-season sample size for pattern
+    learning, while scaling the refitted rate by the strictly in-train
+    post-regime/all-window per-minute ratio eliminates the downward DEF bias
+    without leaking holdout outcomes.
+    """
+    scales = {'DEF': 1.0, 'MID': 1.0}
+    if 'season' not in train or 'defcon' not in train or 'minutes' not in train:
+        return scales
+    seasons = train['season'].astype(str)
+    base_mask = (
+        (seasons >= DefconModel.TRAIN_FROM_SEASON)
+        & DefconModel._eligible(train)
+        & train['defcon'].notna()
+        & (pd.to_numeric(train['minutes'], errors='coerce').fillna(0) >= 60)
+    )
+    tr_all = train.loc[base_mask]
+    tr_reg = tr_all[tr_all['season'].astype(str) >= regime_season]
+    if len(tr_reg) < min_total_rows:
+        return scales
+    pos_all = tr_all['defcon_position'].astype('string').str.upper()
+    pos_reg = tr_reg['defcon_position'].astype('string').str.upper()
+    for pos in ('DEF', 'MID'):
+        a_sub = tr_all[pos_all.eq(pos)]
+        r_sub = tr_reg[pos_reg.eq(pos)]
+        if len(r_sub) < min_pos_rows or len(a_sub) < min_pos_rows:
+            continue
+        r_mins = float(pd.to_numeric(r_sub['minutes'], errors='coerce').sum())
+        a_mins = float(pd.to_numeric(a_sub['minutes'], errors='coerce').sum())
+        if r_mins <= 0 or a_mins <= 0:
+            continue
+        rate_reg = float(pd.to_numeric(r_sub['defcon'], errors='coerce').sum()) / r_mins
+        rate_all = float(pd.to_numeric(a_sub['defcon'], errors='coerce').sum()) / a_mins
+        if rate_all > 0:
+            scales[pos] = float(np.clip(rate_reg / rate_all, 0.85, 1.20))
+    return scales
+
+
 def defcon_r(defcon90, rows):
     """NB r by method of moments on 60+ minute DEF/MID rows, at actual minutes."""
     rows = rows[DefconModel._eligible(rows) & rows['defcon'].notna() & (rows['minutes'] >= 60)]
@@ -896,16 +944,21 @@ class NeuralSystem:
         self.e_saves = EventNet(d, {'seeds': 5, 'lr': 3e-4}, EVENT_RAW, ['saves']).fit(train)
         self.team = TeamNet(d, {'seeds': 10, 'lr': 3e-4}, 20).fit(
             d.teams[d.teams['match_id'].isin(train['match_id'])])
+        # Strictly causal post-2025/26 Opta counting-regime scale for DEF/MID
+        self.defcon_regime_scale = compute_defcon_regime_scale(train)
         # Dispersion of the averaged defcon rate, from early-stopped nets only.
         rate = (self.e_defcon.valid_defcon90 + self.e_single.valid_defcon90) / 2
         self.dispersion_r = defcon_r(rate, train.loc[rate.index])
         self.p60_given_start = 0.90  # MinutesModel's value without a 'started' column
         self.training_rows = len(train)
         if self.verbose:
-            print(f'Neural system trained in {time.time() - t0:.0f}s (defcon r {self.dispersion_r})',
+            print(f'Neural system trained in {time.time() - t0:.0f}s '
+                  f'(defcon r {self.dispersion_r}, regime scale '
+                  f'DEF={self.defcon_regime_scale["DEF"]:.3f} '
+                  f'MID={self.defcon_regime_scale["MID"]:.3f})',
                   flush=True)
-        keys = ['player_id', 'match_id', 'team', 'opponent', 'forecast_time']
-        self._heads = _RowCache(self._compute_heads, keys + PLAYER_STATIC)
+        keys = ['player_id', 'match_id', 'team', 'opponent', 'forecast_time', 'defcon_position']
+        self._heads = _RowCache(self._compute_heads, list(dict.fromkeys(keys + PLAYER_STATIC)))
         self._mins = _RowCache(self._compute_minutes, keys + list(dict.fromkeys(PLAYER_STATIC + GRID_STATIC)))
         return self
 
@@ -913,8 +966,19 @@ class NeuralSystem:
         self.data.augment_unused(frame)
         s, m, g, dc, sv = (e.predict(frame) for e in
                            (self.e_single, self.e_multi, self.e_goals, self.e_defcon, self.e_saves))
+        defcon90 = (dc['defcon90'] + s['defcon90']) / 2
+        scales = getattr(self, 'defcon_regime_scale', None)
+        if scales and (scales.get('DEF', 1.0) != 1.0 or scales.get('MID', 1.0) != 1.0):
+            dc_pos = frame.get(
+                'defcon_position', pd.Series('', index=frame.index, dtype='string')
+            ).astype('string').str.upper().fillna('').to_numpy()
+            mult = np.where(
+                dc_pos == 'DEF', scales.get('DEF', 1.0),
+                np.where(dc_pos == 'MID', scales.get('MID', 1.0), 1.0),
+            )
+            defcon90 = defcon90 * mult
         return np.column_stack([(g['goals90'] + s['goals90']) / 2, m['assists90'],
-                                (dc['defcon90'] + s['defcon90']) / 2, sv['saves90'],
+                                defcon90, sv['saves90'],
                                 m['fouls90'], m['yellow90'], m['bps90']])
 
     def _compute_minutes(self, frame):

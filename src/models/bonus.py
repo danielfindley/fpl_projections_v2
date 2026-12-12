@@ -802,7 +802,7 @@ def score_simulations(frame, simulations, rules):
         'exp_cs_pts': simulations['cs'] * cs_values,
         'exp_conceded_penalty': (simulations['goals_against'] // 2) * gc_values * sixty,
         'exp_saves_pts': (simulations['saves'] // 3) * (positions == 'GK') * rules['saves_per_3'],
-        'exp_defcon_pts': ((simulations['defcon'] >= thresholds) * sixty *
+        'exp_defcon_pts': ((simulations['defcon'] >= thresholds) * (minutes > 0) *
                            np.isin(defcon_positions, ['DEF', 'MID']) * rules['defcon']),
         'exp_bonus_pts': simulations['bonus'],
         'exp_yellow_pts': simulations['yellows'] * rules['yellow_card'],

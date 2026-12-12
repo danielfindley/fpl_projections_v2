@@ -22,9 +22,14 @@ from ..features import APPEARANCE_FEATURES
 # 2,145 predicted starters (latest snapshot before the first kickoff, scored
 # against the whole squad) appeared, and 95.9% when scraped two hours out.
 LISTED_STARTER_APPEAR = 0.95
+# Empirical 2026/27 GW1-14 RotoWire unflagged GK starters appeared 98.9% of the
+# time (and played 60+ 98.9%), while DEF starters reached 60+ more often than
+# MID/FWD. Keeping MID/FWD at 0.90 avoids penalising 90-minute attackers.
+LISTED_GK_STARTER_APPEAR = 0.99
 # Goalkeepers are almost never substituted on: 98.3% of their appearances last
 # 60+ minutes, so a keeper cannot be much likelier to appear than to play 60.
 GK_SIXTY_GIVEN_APPEAR = 0.983
+POSITION_P60_GIVEN_START = {'GK': 0.985, 'DEF': 0.94, 'MID': 0.90, 'FWD': 0.90}
 
 ALL_FEATURES = [
     # Minutes history
@@ -502,19 +507,38 @@ class MinutesModel:
             lineup = np.asarray(lineup_p_start, dtype=float)
             have = np.isfinite(lineup)
             starts = np.clip(lineup, 0, 1)
-            feed_sixty = starts * getattr(self, 'p60_given_start', 0.90)
+            base_p60 = float(getattr(self, 'p60_given_start', 0.90))
+            pos_raw = df.get('fpl_position')
+            if pos_raw is not None:
+                pos = pos_raw.astype('string').str.upper().fillna('')
+            else:
+                pos = pd.Series('', index=df.index, dtype='string')
+            if 'is_gk' in df:
+                gk_mask = pd.to_numeric(df['is_gk'], errors='coerce').fillna(0).eq(1)
+                pos = pos.where(pos.isin(['GK', 'DEF', 'MID', 'FWD']), np.where(gk_mask, 'GK', ''))
+            if 'is_def' in df:
+                def_mask = pd.to_numeric(df['is_def'], errors='coerce').fillna(0).eq(1)
+                pos = pos.where(pos.isin(['GK', 'DEF', 'MID', 'FWD']), np.where(def_mask, 'DEF', ''))
+            pos_arr = pos.to_numpy()
+            p60_by_pos = np.array(
+                [POSITION_P60_GIVEN_START.get(str(p), base_p60) for p in pos_arr],
+                dtype=float,
+            )
+            feed_sixty = starts * p60_by_pos
             p60_joint = np.where(have,
                 (1 - lineup_weight) * p60_joint + lineup_weight * feed_sixty, p60_joint)
             # The hedge applies to who starts, not who plays: a listed starter
             # appears, so appearance takes the feed's floor unblended.
+            starter_floor = np.where(pos_arr == 'GK', LISTED_GK_STARTER_APPEAR, LISTED_STARTER_APPEAR)
             appear = np.where(have,
-                np.maximum(appear, np.minimum(starts, LISTED_STARTER_APPEAR)), appear)
+                np.maximum(appear, np.minimum(starts, starter_floor)), appear)
         if cap_keepers and 'is_gk' in df:
             keeper = pd.to_numeric(df['is_gk'], errors='coerce').fillna(0).eq(1).to_numpy()
             appear = np.where(keeper, np.minimum(appear, p60_joint / GK_SIXTY_GIVEN_APPEAR), appear)
         if availability is not None:
             available = np.clip(np.asarray(availability, dtype=float), 0, 1)
             appear, p60_joint = appear * available, p60_joint * available
+        p60_joint = np.minimum(p60_joint, appear)
         probability = np.column_stack([1 - appear, appear - p60_joint, p60_joint])
         state_minutes = np.column_stack([np.zeros(len(df)), self.sub_model.predict(df),
                                         self.starter_model.predict(df)])
