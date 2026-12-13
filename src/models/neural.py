@@ -144,9 +144,10 @@ class TokenScaler:
 
 # ---------------------------------------------------------------- network
 class SeqEncoder(nn.Module):
-    def __init__(self, n_in, d, length, kind, heads, layers, dropout):
+    def __init__(self, n_in, d, length, kind, heads, layers, dropout, pool='last'):
         super().__init__()
         self.kind = kind
+        self.pool_mode = pool
         self.embed = nn.Linear(n_in, d)
         self.start = nn.Parameter(torch.zeros(1, 1, d))
         if kind == 'transformer':
@@ -172,17 +173,25 @@ class SeqEncoder(nn.Module):
             x, _ = self.enc(x)
         x = self.norm(x)
         pooled, _ = self.pool(query[:, None], x, x, key_padding_mask=pad)
-        return torch.cat([pooled[:, 0], x[:, -1]], 1)  # attention pool + most recent match
+        if self.pool_mode == 'mean':
+            valid_f = (~pad).float().unsqueeze(-1)
+            summary = (x * valid_f).sum(1) / valid_f.sum(1).clamp(min=1)
+        else:
+            summary = x[:, -1]
+        return torch.cat([pooled[:, 0], summary], 1)
 
 
 class Net(nn.Module):
     def __init__(self, n_static, seq_dims, n_out, cfg):
         super().__init__()
         d, dr = cfg['d'], cfg['dropout']
+        pool_mode = cfg.get('pool', 'last')
         self.static = nn.Sequential(nn.Linear(n_static, cfg['hidden']), nn.GELU(), nn.Dropout(dr),
                                     nn.Linear(cfg['hidden'], d), nn.LayerNorm(d))
-        self.seqs = nn.ModuleList([SeqEncoder(n, d, L, cfg['kind'], cfg['heads'], cfg['layers'], dr)
-                                   for n, L in seq_dims])
+        self.seqs = nn.ModuleList([
+            SeqEncoder(n, d, L, cfg['kind'], cfg['heads'], cfg['layers'], dr, pool=pool_mode)
+            for n, L in seq_dims
+        ])
         width = d + 2 * d * len(seq_dims)
         self.head = nn.Sequential(nn.Linear(width, cfg['hidden']), nn.GELU(), nn.Dropout(dr),
                                   nn.Linear(cfg['hidden'], cfg['hidden'] // 2), nn.GELU(),
@@ -318,6 +327,16 @@ PLAYER_STATIC = [c for c in dict.fromkeys(
     MIN_FEATS + GoalsModel.FEATURES + AssistsModel.FEATURES + DefconModel.FEATURES
     + SavesModel.FEATURES + CardsModel.FEATURES + BaselineBPSModel.FEATURES
     + ['is_home', 'team_xga_roll30', 'opp_xga_roll30'] + POSITIONS + FPL_POSITIONS) if c not in EXCLUDE]
+# Focused static feature set for the dedicated goals net (avoids dumping saves,
+# clearances, tackles, and card/foul columns into a high-variance goals head).
+GOALS_STATIC = [c for c in dict.fromkeys(
+    GoalsModel.FEATURES
+    + ['is_home', 'team_xga_roll30', 'opp_xga_roll30',
+       'minutes_roll5', 'minutes_roll10', 'lifetime_minutes', 'lifetime_appearances',
+       'lifetime_xg_per90', 'lifetime_goals_per90', 'xg_per90_roll10', 'adj_xg_per90_roll5',
+       'adj_npxg_per90_roll5', 'adj_xg_trend', 'player_sos_att_roll3']
+    + POSITIONS + FPL_POSITIONS
+) if c not in EXCLUDE]
 APP_TOKENS = ['minutes', 'goals', 'assists', 'xg', 'npxg', 'xa', 'shots', 'key_passes',
               'penalty_goals', 'touches_in_opposition_box', 'fotmob_rating', 'is_home',
               'defcon', 'saves', 'fouls_committed', 'yellow_cards', 'bps_target',
@@ -710,17 +729,53 @@ class GridMinutesNet:
 
 
 EVENTS = ['goals', 'assists', 'defcon', 'saves', 'fouls', 'yellow', 'bps']
+GOALS_XG_ALPHA = 0.75
+
+
+def compute_goal_xg_conversion(train: pd.DataFrame,
+                               min_pos_rows: int = 50,
+                               min_pos_xg: float = 5.0) -> dict[str, float]:
+    """Strictly in-train positional goal/xG conversion ratios.
+
+    Defenders convert ~0.87x their xG (contested headers/set pieces), whereas
+    MIDs (~1.01x) and FWDs (~0.96x) finish much closer to parity. Scaling the
+    xG component of the hybrid goals training target by these strictly in-train
+    ratios removes positional xG over-prediction while preserving the massive
+    variance reduction of training on xG + goals (validation still scores real
+    goals only).
+    """
+    out = {'GK': 1.0, 'DEF': 1.0, 'MID': 1.0, 'FWD': 1.0}
+    if 'goals' not in train or 'xg' not in train:
+        return out
+    g = pd.to_numeric(train['goals'], errors='coerce').fillna(0.0).to_numpy(float)
+    xg = pd.to_numeric(train['xg'], errors='coerce').to_numpy(float)
+    fin = np.isfinite(xg) & (xg >= 0.0)
+    if not fin.any() or xg[fin].sum() < min_pos_xg:
+        return out
+    overall = float(np.clip(g[fin].sum() / xg[fin].sum(), 0.75, 1.25))
+    pos = (train['fpl_position'].astype('string').str.upper().fillna('').to_numpy()
+           if 'fpl_position' in train else np.full(len(train), '', dtype=object))
+    for p in ('GK', 'DEF', 'MID', 'FWD'):
+        m = fin & (pos == p)
+        if int(m.sum()) >= min_pos_rows and float(xg[m].sum()) >= min_pos_xg:
+            out[p] = float(np.clip(g[m].sum() / xg[m].sum(), 0.70, 1.30))
+        else:
+            out[p] = 1.0 if p == 'GK' else overall
+    return out
 
 
 class EventNet:
     """Per-90 rates with a log(actual minutes/90) exposure offset."""
 
-    def __init__(self, data, cfg, spec, tasks=None):
-        self.cfg, self.inp = cfg, Inputs(data, PLAYER_STATIC, spec)
+    def __init__(self, data, cfg, spec, tasks=None, static_cols=None,
+                 goals_xg_alpha=GOALS_XG_ALPHA):
+        cols = static_cols if static_cols is not None else PLAYER_STATIC
+        self.cfg, self.inp = cfg, Inputs(data, cols, spec)
         self.tasks = tasks or EVENTS
+        self.goals_xg_alpha = float(goals_xg_alpha)
 
     @staticmethod
-    def _targets(f):
+    def _targets(f, goals_xg_alpha: float = 0.0, goal_xg_conv: dict[str, float] | None = None):
         minutes = num(f, 'minutes').to_numpy()
         bps, auth = baseline_bps_target(f)
         yel = num(f, 'yellow_cards')
@@ -733,20 +788,38 @@ class EventNet:
         else:
             defcon_recent = pd.Series(True, index=f.index)
         expo = minutes / 90
+        y_g = num(f, 'goals').fillna(0).to_numpy(np.float32)
+        if goals_xg_alpha > 0.0 and 'xg' in f:
+            xg = num(f, 'xg').to_numpy(np.float32)
+            conv = goal_xg_conv or {}
+            pos = (f['fpl_position'].astype('string').str.upper().fillna('').to_numpy()
+                   if 'fpl_position' in f else np.full(len(f), '', dtype=object))
+            c_arr = np.array([conv.get(p, 1.0) for p in pos], dtype=np.float32)
+            fin = np.isfinite(xg) & (xg >= 0.0)
+            y_xg_cal = np.where(fin, xg * c_arr, y_g)
+            y_g_train = ((1.0 - goals_xg_alpha) * y_g + goals_xg_alpha * y_xg_cal).astype(np.float32)
+        else:
+            y_g_train = y_g
         return np.column_stack([
-            expo, num(f, 'goals').fillna(0), num(f, 'assists').fillna(0),
+            expo, y_g, num(f, 'assists').fillna(0),
             num(f, 'defcon').fillna(0),
             (f['defcon_position'].isin(['DEF', 'MID']) & num(f, 'defcon').notna() & defcon_recent),
             num(f, 'saves').fillna(0), num(f, 'is_gk').fillna(0),
             num(f, 'fouls_committed').fillna(0), yel.clip(0, 1).fillna(0), carded,
             np.nan_to_num(bps.to_numpy() / np.maximum(expo, 1 / 90)),
             np.where(minutes >= 60, expo, 0) * np.where(auth, 5., 1.),
+            y_g_train,
         ]).astype(np.float32)
 
     def fit(self, train):
         train = train.sort_values('forecast_time', kind='stable')
         X, S = self.inp.build(train, fit=True)
-        T = self._targets(train)
+        self.valid = valid_split(train)
+        # Compute positional goal/xG conversion strictly on the training fold
+        # (excluding the validation slice during early stopping) to avoid leakage.
+        conv_fit = compute_goal_xg_conversion(train.loc[~self.valid]) if self.goals_xg_alpha > 0.0 else {}
+        self.goal_xg_conv = conv_fit
+        T = self._targets(train, goals_xg_alpha=self.goals_xg_alpha, goal_xg_conv=conv_fit)
         tasks, ex = self.tasks, T[:, 0]
         idx = {t: i for i, t in enumerate(tasks)}
         # Start each head at its pooled per-90 rate (multi-task scaling otherwise
@@ -761,30 +834,54 @@ class EventNet:
         def loss(o, t):
             le = torch.log(t[:, 0])
             terms = []
+            scale_terms = [] if state['scale'] is None else None
             for name in tasks:
                 z = o[:, idx[name]]
                 if name == 'goals':
-                    terms.append(poisson_dev(z + le, t[:, 1]))
+                    # Train on conversion-calibrated hybrid (goals + xG) for lower
+                    # gradient variance, but ALWAYS evaluate early stopping on real goals.
+                    target = t[:, 12] if torch.is_grad_enabled() else t[:, 1]
+                    term = poisson_dev(z + le, target)
+                    terms.append(term)
+                    if scale_terms is not None:
+                        scale_terms.append(poisson_dev(z + le, t[:, 1]))
                 elif name == 'assists':
-                    terms.append(poisson_dev(z + le, t[:, 2]))
+                    term = poisson_dev(z + le, t[:, 2])
+                    terms.append(term)
+                    if scale_terms is not None:
+                        scale_terms.append(term)
                 elif name == 'defcon':
-                    terms.append(poisson_dev(z + le, t[:, 3], t[:, 4]))
+                    term = poisson_dev(z + le, t[:, 3], t[:, 4])
+                    terms.append(term)
+                    if scale_terms is not None:
+                        scale_terms.append(term)
                 elif name == 'saves':
-                    terms.append(poisson_dev(z + le, t[:, 5], t[:, 6]))
+                    term = poisson_dev(z + le, t[:, 5], t[:, 6])
+                    terms.append(term)
+                    if scale_terms is not None:
+                        scale_terms.append(term)
                 elif name == 'fouls':
-                    terms.append(poisson_dev(z + le, t[:, 7]))
+                    term = poisson_dev(z + le, t[:, 7])
+                    terms.append(term)
+                    if scale_terms is not None:
+                        scale_terms.append(term)
                 elif name == 'yellow':
                     py = (1 - torch.exp(-torch.exp(z) * t[:, 0])).clamp(1e-6, 1 - 1e-6)
-                    terms.append((F.binary_cross_entropy(py, t[:, 8], reduction='none') * t[:, 9]).sum()
-                                 / t[:, 9].sum().clamp(min=1))
+                    term = ((F.binary_cross_entropy(py, t[:, 8], reduction='none') * t[:, 9]).sum()
+                            / t[:, 9].sum().clamp(min=1))
+                    terms.append(term)
+                    if scale_terms is not None:
+                        scale_terms.append(term)
                 elif name == 'bps':
                     w = t[:, 11]
-                    terms.append((w * (z - t[:, 10] / 10) ** 2).sum() / w.sum().clamp(min=1))
+                    term = (w * (z - t[:, 10] / 10) ** 2).sum() / w.sum().clamp(min=1)
+                    terms.append(term)
+                    if scale_terms is not None:
+                        scale_terms.append(term)
             st = torch.stack(terms)
             if state['scale'] is None:
-                state['scale'] = st.detach().clamp(min=1e-3)
+                state['scale'] = torch.stack(scale_terms).detach().clamp(min=1e-3)
             return (st / state['scale']).sum()
-        self.valid = valid_split(train)
         self.nets, self.early_nets = train_net(X, S, T, loss, cfg, self.valid,
                                                'events:' + ','.join(tasks))
         if 'defcon' in tasks:
@@ -903,6 +1000,11 @@ GRID_SPEC = {'app': 20, 'cal': 20, 'squad': 30, 'ple': 8, 'rest': True}
 EVENT_CFG = {'seeds': 3, 'lr': 3e-4, 'refit': True}
 EVENT_PLE = {'app': 20, 'cal': 10, 'team': 10, 'ple': 16, 'matchup': True}
 EVENT_RAW = {'app': 20, 'cal': 10, 'team': 10, 'matchup': True}
+# Dedicated goals-head recipe: focused attacking features, longer 35-match
+# appearance history, masked mean-pooling (avoids over-reacting to the single
+# latest match), stronger regularization, and 5 seeds.
+EVENT_GOALS_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.30, 'wd': 1e-3, 'refit': True, 'pool': 'mean'}
+EVENT_GOALS_SPEC = {'app': 35, 'cal': 10, 'team': 10, 'ple': 8, 'matchup': True}
 
 
 class _RowCache:
@@ -939,7 +1041,8 @@ class NeuralSystem:
         self.grid = GridMinutesNet(d, GRID_CFG, GRID_SPEC).fit(train)
         self.e_single = EventNet(d, EVENT_CFG, EVENT_PLE).fit(train)
         self.e_multi = EventNet(d, EVENT_CFG, EVENT_RAW).fit(train)
-        self.e_goals = EventNet(d, EVENT_CFG, EVENT_PLE, ['goals']).fit(train)
+        self.e_goals = EventNet(d, EVENT_GOALS_CFG, EVENT_GOALS_SPEC, ['goals'],
+                                static_cols=GOALS_STATIC).fit(train)
         self.e_defcon = EventNet(d, EVENT_CFG, EVENT_PLE, ['defcon']).fit(train)
         self.e_saves = EventNet(d, {'seeds': 5, 'lr': 3e-4}, EVENT_RAW, ['saves']).fit(train)
         self.team = TeamNet(d, {'seeds': 10, 'lr': 3e-4}, 20).fit(
@@ -958,7 +1061,7 @@ class NeuralSystem:
                   f'MID={self.defcon_regime_scale["MID"]:.3f})',
                   flush=True)
         keys = ['player_id', 'match_id', 'team', 'opponent', 'forecast_time', 'defcon_position']
-        self._heads = _RowCache(self._compute_heads, list(dict.fromkeys(keys + PLAYER_STATIC)))
+        self._heads = _RowCache(self._compute_heads, list(dict.fromkeys(keys + PLAYER_STATIC + GOALS_STATIC)))
         self._mins = _RowCache(self._compute_minutes, keys + list(dict.fromkeys(PLAYER_STATIC + GRID_STATIC)))
         return self
 
