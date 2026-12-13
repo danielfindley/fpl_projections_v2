@@ -101,10 +101,12 @@ DEFAULT_DC_RHO = 0.0
 DEFAULT_RECONCILE_GAMMA = 0.75
 DEFAULT_GOAL_PER_TEAM_GOAL = 0.95    # ~3% own goals + ~2% unmodeled sub mins
 DEFAULT_ASSIST_PER_TEAM_GOAL = 0.85  # ~0.89 FPL assists per non-OG team goal
-# Per-90 goal-rate power de-shrinkage before team reconciliation (validated on
-# 52 OOS neural GWs: hits global min Goal PD 0.37343 -> 0.37289, fixes DEF goal
-# bloat 1.21x -> 1.02x, cuts Top-30 FWD bias in half, and lifts 26/27 FH xPts).
-DEFAULT_GOAL_SHARE_TAU = 1.10
+# Optional per-90 goal-rate power de-shrinkage before team reconciliation.
+# Left at 1.0 (no-op) once dedicated e_goals uses GOALS_STATIC + 99.9% clip:
+# 14-GW expanding GPU walk-forward showed tau=1.0 beats 1.10 on raw FH
+# (65.57 vs 63.21), xFH (53.79 vs 53.23), Top-30 RMSE (3.8375 vs 3.8810),
+# and FWD Goals PD (0.6237 vs 0.6241).
+DEFAULT_GOAL_SHARE_TAU = 1.0
 
 
 def normalize_odds_team(name) -> str:
