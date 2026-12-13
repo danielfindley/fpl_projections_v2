@@ -101,6 +101,10 @@ DEFAULT_DC_RHO = 0.0
 DEFAULT_RECONCILE_GAMMA = 0.75
 DEFAULT_GOAL_PER_TEAM_GOAL = 0.95    # ~3% own goals + ~2% unmodeled sub mins
 DEFAULT_ASSIST_PER_TEAM_GOAL = 0.85  # ~0.89 FPL assists per non-OG team goal
+# Per-90 goal-rate power de-shrinkage before team reconciliation (validated on
+# 52 OOS neural GWs: hits global min Goal PD 0.37343 -> 0.37289, fixes DEF goal
+# bloat 1.21x -> 1.02x, cuts Top-30 FWD bias in half, and lifts 26/27 FH xPts).
+DEFAULT_GOAL_SHARE_TAU = 1.10
 
 
 def normalize_odds_team(name) -> str:
@@ -598,17 +602,22 @@ def reconcile_team_attack_rates(
     min_ratio: float = 0.65,
     max_ratio: float = 1.50,
     min_team_minutes: float = 450.0,
+    goal_share_tau: float = DEFAULT_GOAL_SHARE_TAU,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Reconcile per-club player goal and assist sums toward ``pred_team_goals``.
 
     For each ``(match_id, team)`` fixture side:
-      1. Compute expected team minutes ``sum_m = sum(appear_prob * pred_minutes)``,
+      1. Optionally de-shrink per-90 goal rates by ``goal_share_tau``
+         (``(g / (mins/90)) ** tau * (mins/90)``) so regularized neural
+         shrinkage does not compress star #9 goal shares relative to low-rate
+         teammates and defenders.
+      2. Compute expected team minutes ``sum_m = sum(appear_prob * pred_minutes)``,
          unconditional team goals ``sum_g = sum(appear_prob * pred_goals)``,
          and unconditional team assists ``sum_a = sum(appear_prob * pred_assists)``.
-      2. Compute squad coverage ``cov = clip(sum_m / 990, min_cov, max_cov)`` with
+      3. Compute squad coverage ``cov = clip(sum_m / 990, min_cov, max_cov)`` with
          ``max_cov = 1.0`` so teams whose projected minutes exceed 990 are never
          boosted beyond their team goal expectation.
-      3. Scale each player's conditional ``pred_goals`` and ``pred_assists`` by
+      4. Scale each player's conditional ``pred_goals`` and ``pred_assists`` by
          ``clip(goal_factor * pred_team_goals / (sum_g / cov), min_ratio, max_ratio) ** gamma``
          and ``clip(assist_factor * pred_team_goals / (sum_a / cov), min_ratio, max_ratio) ** gamma``.
 
@@ -624,8 +633,15 @@ def reconcile_team_attack_rates(
 
     p_app = np.clip(np.asarray(appear_prob, dtype=float), 0.0, 1.0)
     mins = np.clip(np.asarray(pred_minutes, dtype=float), 0.0, 90.0)
+    tau = float(goal_share_tau)
+    if tau != 1.0:
+        expo = np.maximum(mins / 90.0, 1e-4)
+        rate90 = np.clip(g, 0.0, None) / expo
+        g_eff = np.where(mins > 0.0, (rate90 ** tau) * (mins / 90.0), 0.0)
+    else:
+        g_eff = g
     um = p_app * mins
-    ug = np.clip(g, 0.0, None) * p_app
+    ug = np.clip(g_eff, 0.0, None) * p_app
     ua = np.clip(a, 0.0, None) * p_app
 
     if "match_id" in frame.columns:
@@ -676,7 +692,8 @@ def reconcile_team_attack_rates(
         mult_g[valid] = ratio_g ** float(gamma)
         mult_a[valid] = ratio_a ** float(gamma)
 
-    return g * mult_g, a * mult_a, mult_g, mult_a
+    g_out = np.where(valid, g_eff * mult_g, g)
+    return g_out, a * mult_a, mult_g, mult_a
 
 
 def load_latest_odds_snapshot(

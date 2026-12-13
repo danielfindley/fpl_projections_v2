@@ -331,7 +331,7 @@ def test_reconcile_team_attack_rates_calibration_cov_cap_dgw_and_guard():
 
     g_rec, a_rec, mg, ma = reconcile_team_attack_rates(
         df, df["g"].to_numpy(), df["a"].to_numpy(), df["p_app"].to_numpy(), df["mins"].to_numpy(),
-        gamma=DEFAULT_RECONCILE_GAMMA,
+        gamma=DEFAULT_RECONCILE_GAMMA, goal_share_tau=1.0,
     )
     # 1) FavClub match 1 lifted toward 0.95*2.00=1.90 goals and 0.85*2.00=1.70 assists with gamma=0.75
     m1 = (df["match_id"] == 1) & (df["team"] == "FavClub")
@@ -354,6 +354,7 @@ def test_reconcile_team_attack_rates_calibration_cov_cap_dgw_and_guard():
     assert np.allclose(g_rec[m4], df.loc[m4, "g"].to_numpy())
 
     # 5) Full gamma=1.0 hits exact 0.95*ptg and 0.85*ptg team sums on FavClub match 1
+    #    (even with default goal_share_tau=1.10!)
     g1, a1, _, _ = reconcile_team_attack_rates(
         df, df["g"].to_numpy(), df["a"].to_numpy(), df["p_app"].to_numpy(), df["mins"].to_numpy(),
         gamma=1.0,
@@ -361,13 +362,42 @@ def test_reconcile_team_attack_rates_calibration_cov_cap_dgw_and_guard():
     assert np.isclose(g1[m1].sum(), DEFAULT_GOAL_PER_TEAM_GOAL * 2.00)
     assert np.isclose(a1[m1].sum(), DEFAULT_ASSIST_PER_TEAM_GOAL * 2.00)
 
-    # 6) gamma=0.0 is an exact no-op
+    # 6) gamma=0.0 is an exact no-op (even with goal_share_tau=1.10)
     g0, a0, mg0, ma0 = reconcile_team_attack_rates(
         df, df["g"].to_numpy(), df["a"].to_numpy(), df["p_app"].to_numpy(), df["mins"].to_numpy(),
         gamma=0.0,
     )
     assert np.allclose(mg0, 1.0) and np.allclose(ma0, 1.0)
     assert np.allclose(g0, df["g"].to_numpy()) and np.allclose(a0, df["a"].to_numpy())
+
+    # 7) Default goal_share_tau (>1.0) increases the #9 striker's share relative to defenders
+    from src.odds import DEFAULT_GOAL_SHARE_TAU
+    assert DEFAULT_GOAL_SHARE_TAU > 1.0
+    star_df = pd.DataFrame([
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.65, "a": 0.15, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.25, "a": 0.25, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.25, "a": 0.25, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.20, "a": 0.20, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.15, "a": 0.20, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.10, "a": 0.10, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.05, "a": 0.10, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.05, "a": 0.05, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.05, "a": 0.05, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.05, "a": 0.05, "p_app": 1.0, "mins": 90.0},
+        {"match_id": 9, "team": "City", "pred_team_goals": 2.0, "g": 0.001, "a": 0.0, "p_app": 1.0, "mins": 90.0},
+    ])
+    g_flat, _, _, _ = reconcile_team_attack_rates(
+        star_df, star_df["g"].to_numpy(), star_df["a"].to_numpy(),
+        star_df["p_app"].to_numpy(), star_df["mins"].to_numpy(),
+        gamma=DEFAULT_RECONCILE_GAMMA, goal_share_tau=1.0,
+    )
+    g_sharp, _, _, _ = reconcile_team_attack_rates(
+        star_df, star_df["g"].to_numpy(), star_df["a"].to_numpy(),
+        star_df["p_app"].to_numpy(), star_df["mins"].to_numpy(),
+        gamma=DEFAULT_RECONCILE_GAMMA, goal_share_tau=DEFAULT_GOAL_SHARE_TAU,
+    )
+    assert (g_sharp[0] / g_sharp.sum()) > (g_flat[0] / g_flat.sum()) + 0.02
+    assert g_sharp[6] < g_flat[6]  # low-rate defender trimmed relative to striker
 
 
 def test_minutes_position_p60_and_gk_floor_preserve_valid_simplex():
@@ -567,3 +597,41 @@ def test_neural_goals_mean_pool_and_hybrid_xg_target():
         2.0,  # NaN xG falls back cleanly to raw goals
     ]
     np.testing.assert_allclose(T[:, 12], expected_tr, atol=1e-5)
+
+    # 5) Dedicated assists static set, hi_pct=99.9 StaticScaler, and xA-hybrid target
+    from src.models.neural import (
+        ASSISTS_STATIC,
+        ASSISTS_XA_ALPHA,
+        StaticScaler,
+        compute_assist_xa_conversion,
+    )
+    assert len(ASSISTS_STATIC) < 180
+    assert "xa_per90_roll10" in ASSISTS_STATIC and "corners_per90_roll30" in ASSISTS_STATIC
+    assert "saves_per90_roll5" not in ASSISTS_STATIC
+
+    # Verify hi_pct=99.9 preserves extreme elite values that 99.5 clips
+    vals = np.concatenate([np.linspace(0.0, 0.50, 998), [0.85, 0.90]])
+    s_df = pd.DataFrame({"lifetime_xg_per90": vals})
+    sc_995 = StaticScaler(["lifetime_xg_per90"], hi_pct=99.5).fit(s_df)
+    sc_999 = StaticScaler(["lifetime_xg_per90"], hi_pct=99.9).fit(s_df)
+    assert sc_999.hi[0] > sc_995.hi[0] + 0.25
+
+    a_rows = []
+    for _ in range(60):
+        a_rows.append({"fpl_position": "DEF", "assists": 0.125, "xa": 0.10})
+        a_rows.append({"fpl_position": "MID", "assists": 0.270, "xa": 0.20})
+        a_rows.append({"fpl_position": "FWD", "assists": 0.200, "xa": 0.10})
+    aconv = compute_assist_xa_conversion(pd.DataFrame(a_rows))
+    assert np.isclose(aconv["DEF"], 1.25, atol=1e-5)
+    assert np.isclose(aconv["MID"], 1.35, atol=1e-5)
+    assert np.isclose(aconv["FWD"], 2.00, atol=1e-5)
+    sample_a = sample.copy()
+    sample_a["assists"] = [0.0, 1.0, 1.0]
+    sample_a["xa"] = [0.20, 0.10, np.nan]
+    Ta = EventNet._targets(sample_a, assists_xa_alpha=ASSISTS_XA_ALPHA, assist_xa_conv=aconv)
+    np.testing.assert_allclose(Ta[:, 2], [0.0, 1.0, 1.0])  # pure FPL assists for validation
+    np.testing.assert_allclose(
+        Ta[:, 13],
+        [0.25 * 0.0 + 0.75 * (0.20 * 2.00), 0.25 * 1.0 + 0.75 * (0.10 * 1.25), 1.0],
+        atol=1e-5,
+    )
