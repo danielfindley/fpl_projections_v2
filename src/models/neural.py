@@ -19,11 +19,14 @@ Components (the recipe frozen from the 2025/26 GW29-38 and 2026/27 GW1-10 holdou
 * minutes: a split P(60+ | appears) classifier plus start/sub minute regressors
   (GRU), with P(60+) averaged with a 3-class grid net (did not play / 1-59 / 60+)
   trained on every eligible fixture, which also gives P(appear);
-* events: per-90 Poisson rates on a log(minutes/90) exposure offset. Goals and
-  defcon average a single-task and a multi-task net; assists, fouls, yellow cards
-  and baseline BPS come from a second multi-task net; saves is single-task.
-  The defcon Negative Binomial ``r`` comes from early-stopped nets scored on
-  their own validation slice (the refit nets are in-sample: r 23.8 vs 18.5);
+* events: per-90 Poisson rates on a log(minutes/90) exposure offset. Non-penalty
+  goals average a dedicated single-task net (``NP_GOALS_STATIC``, 35-match mean
+  pool) and a multi-task PLE net, while penalty goals are modeled separately via
+  a causal team penalty-rate + within-team taker softmax; defcon averages a
+  single-task and a multi-task net; assists, fouls and yellow cards come from a
+  second multi-task net; baseline BPS and saves each have dedicated single-task
+  nets. The defcon Negative Binomial ``r`` comes from early-stopped nets scored
+  on their own validation slice (the refit nets are in-sample: r 23.8 vs 18.5);
 * goals conceded: a no-offset team net, 10 seeds.
 
 ``NeuralSystem.models()`` returns objects with the XGBoost models' interfaces,
@@ -39,6 +42,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from ..features import ManagerFeatureMixin
+from ..odds import fit_causal_penalty_model
 from .assists import AssistsModel
 from .bonus import BaselineBPSModel, BonusModel, normalize_team_name
 from .cards import CardsModel, RED_PER_FOUL
@@ -337,6 +341,21 @@ GOALS_STATIC = [c for c in dict.fromkeys(
        'adj_npxg_per90_roll5', 'adj_xg_trend', 'player_sos_att_roll3']
     + POSITIONS + FPL_POSITIONS
 ) if c not in EXCLUDE]
+# Clean non-penalty static features for the dedicated open-play goals net:
+# strips penalty-contaminated total goal/xG columns while retaining all npxG,
+# non-penalty goal, shot, touch, and team/opponent context features.
+_PEN_CONTAM = (
+    'pen_xg', 'pen_share', 'penalty_',
+    'xg_per90', 'goals_per90', 'goals_last1', 'goals_roll',
+    'lifetime_goals_per90', 'lifetime_xg_per90',
+    'xg_share_', 'goal_share_', 'xg_x_opp', 'xg_trend', 'goals_trend',
+    'adj_xg_', 'adj_goals_', 'xg_overperformance', 'lifetime_xg_overperformance',
+)
+NP_GOALS_STATIC = [
+    c for c in GOALS_STATIC
+    if not any(c.startswith(p) or p in c for p in _PEN_CONTAM)
+    or c.startswith(('npxg', 'np_goals', 'adj_npxg', 'lifetime_npxg', 'lifetime_np_goals'))
+]
 APP_TOKENS = ['minutes', 'goals', 'assists', 'xg', 'npxg', 'xa', 'shots', 'key_passes',
               'penalty_goals', 'touches_in_opposition_box', 'fotmob_rating', 'is_home',
               'defcon', 'saves', 'fouls_committed', 'yellow_cards', 'bps_target',
@@ -768,19 +787,46 @@ def compute_goal_xg_conversion(train: pd.DataFrame,
     return out
 
 
+def compute_np_goal_xg_conversion(train: pd.DataFrame,
+                                  min_pos_rows: int = 200,
+                                  min_pos_xg: float = 20.0) -> dict[str, float]:
+    """Strictly in-train positional non-penalty goal / npxG conversion ratios."""
+    out = {'GK': 1.0, 'DEF': 1.0, 'MID': 1.0, 'FWD': 1.0}
+    if 'np_goals' not in train or 'npxg' not in train:
+        return out
+    g = pd.to_numeric(train['np_goals'], errors='coerce').fillna(0.0).to_numpy(float)
+    xg = pd.to_numeric(train['npxg'], errors='coerce').to_numpy(float)
+    fin = np.isfinite(xg) & (xg >= 0.0)
+    if not fin.any() or xg[fin].sum() < min_pos_xg:
+        return out
+    overall = float(np.clip(g[fin].sum() / xg[fin].sum(), 0.75, 1.25))
+    pos = (train['fpl_position'].astype('string').str.upper().fillna('').to_numpy()
+           if 'fpl_position' in train else np.full(len(train), '', dtype=object))
+    for p in ('GK', 'DEF', 'MID', 'FWD'):
+        m = fin & (pos == p)
+        if int(m.sum()) >= min_pos_rows and float(xg[m].sum()) >= min_pos_xg:
+            out[p] = float(np.clip(g[m].sum() / xg[m].sum(), 0.70, 1.30))
+        else:
+            out[p] = 1.0 if p == 'GK' else overall
+    return out
+
+
 class EventNet:
     """Per-90 rates with a log(actual minutes/90) exposure offset."""
 
     def __init__(self, data, cfg, spec, tasks=None, static_cols=None,
-                 goals_xg_alpha=GOALS_XG_ALPHA):
+                 goals_xg_alpha=GOALS_XG_ALPHA, non_penalty_goals=False):
         cols = static_cols if static_cols is not None else PLAYER_STATIC
         self.cfg, self.inp = cfg, Inputs(data, cols, spec)
         self.tasks = tasks or EVENTS
         self.goals_xg_alpha = float(goals_xg_alpha)
+        self.non_penalty_goals = bool(non_penalty_goals)
 
     @staticmethod
-    def _targets(f, goals_xg_alpha: float = 0.0, goal_xg_conv: dict[str, float] | None = None):
+    def _targets(f, goals_xg_alpha: float = 0.0, goal_xg_conv: dict[str, float] | None = None,
+                 non_penalty_goals: bool = False):
         minutes = num(f, 'minutes').to_numpy()
+        # Always compute baseline BPS with real total goals (never mutate goals).
         bps, auth = baseline_bps_target(f)
         yel = num(f, 'yellow_cards')
         carded = yel.groupby(f['season']).transform('sum').gt(0) & yel.notna()
@@ -792,9 +838,12 @@ class EventNet:
         else:
             defcon_recent = pd.Series(True, index=f.index)
         expo = minutes / 90
-        y_g = num(f, 'goals').fillna(0).to_numpy(np.float32)
-        if goals_xg_alpha > 0.0 and 'xg' in f:
-            xg = num(f, 'xg').to_numpy(np.float32)
+        use_np = bool(non_penalty_goals) and ('np_goals' in f)
+        g_col = 'np_goals' if use_np else 'goals'
+        xg_col = 'npxg' if use_np else 'xg'
+        y_g = num(f, g_col).fillna(0).to_numpy(np.float32)
+        if goals_xg_alpha > 0.0 and xg_col in f:
+            xg = num(f, xg_col).to_numpy(np.float32)
             conv = goal_xg_conv or {}
             pos = (f['fpl_position'].astype('string').str.upper().fillna('').to_numpy()
                    if 'fpl_position' in f else np.full(len(f), '', dtype=object))
@@ -821,9 +870,18 @@ class EventNet:
         self.valid = valid_split(train)
         # Compute positional goal/xG conversion strictly on the training fold
         # (excluding the validation slice during early stopping) to avoid leakage.
-        conv_fit = compute_goal_xg_conversion(train.loc[~self.valid]) if self.goals_xg_alpha > 0.0 else {}
+        if self.goals_xg_alpha > 0.0:
+            conv_fn = compute_np_goal_xg_conversion if self.non_penalty_goals else compute_goal_xg_conversion
+            conv_fit = conv_fn(train.loc[~self.valid])
+        else:
+            conv_fit = {}
         self.goal_xg_conv = conv_fit
-        T = self._targets(train, goals_xg_alpha=self.goals_xg_alpha, goal_xg_conv=conv_fit)
+        T = self._targets(
+            train,
+            goals_xg_alpha=self.goals_xg_alpha,
+            goal_xg_conv=conv_fit,
+            non_penalty_goals=self.non_penalty_goals,
+        )
         tasks, ex = self.tasks, T[:, 0]
         idx = {t: i for i, t in enumerate(tasks)}
         # Start each head at its pooled per-90 rate (multi-task scaling otherwise
@@ -1010,6 +1068,10 @@ EVENT_RAW = {'app': 20, 'cal': 10, 'team': 10, 'matchup': True}
 # lifetime xG/90), stronger regularization, and 5 seeds.
 EVENT_GOALS_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.30, 'wd': 1e-3, 'refit': True, 'pool': 'mean'}
 EVENT_GOALS_SPEC = {'app': 35, 'cal': 10, 'team': 10, 'ple': 8, 'matchup': True, 'hi_pct': 99.9}
+# Dedicated baseline-BPS head (5 seeds, PLE=8, dropout=0.30, wd=1e-3):
+# isolates BPS regression from goal/assist/defcon multi-task interference.
+BPS_NET_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.30, 'wd': 1e-3, 'refit': True}
+BPS_NET_SPEC = {'app': 20, 'cal': 10, 'team': 10, 'ple': 8, 'matchup': True}
 
 
 class _RowCache:
@@ -1044,14 +1106,17 @@ class NeuralSystem:
         d = self.data = Data(df, teams)
         self.minutes = MinutesNet(d, MINUTES_CFG, MINUTES_SPEC).fit(train)
         self.grid = GridMinutesNet(d, GRID_CFG, GRID_SPEC).fit(train)
-        self.e_single = EventNet(d, EVENT_CFG, EVENT_PLE).fit(train)
+        self.e_single = EventNet(d, EVENT_CFG, EVENT_PLE, non_penalty_goals=True).fit(train)
         self.e_multi = EventNet(d, EVENT_CFG, EVENT_RAW).fit(train)
         self.e_goals = EventNet(d, EVENT_GOALS_CFG, EVENT_GOALS_SPEC, ['goals'],
-                                static_cols=GOALS_STATIC).fit(train)
+                                static_cols=NP_GOALS_STATIC, non_penalty_goals=True).fit(train)
+        self.e_bps = EventNet(d, BPS_NET_CFG, BPS_NET_SPEC, ['bps'],
+                              goals_xg_alpha=0.0).fit(train)
         self.e_defcon = EventNet(d, EVENT_CFG, EVENT_PLE, ['defcon']).fit(train)
         self.e_saves = EventNet(d, {'seeds': 5, 'lr': 3e-4}, EVENT_RAW, ['saves']).fit(train)
-        self.team = TeamNet(d, {'seeds': 10, 'lr': 3e-4}, 20).fit(
-            d.teams[d.teams['match_id'].isin(train['match_id'])])
+        teams_train = d.teams[d.teams['match_id'].isin(train['match_id'])]
+        self.team = TeamNet(d, {'seeds': 10, 'lr': 3e-4}, 20).fit(teams_train)
+        self.penalty_model = fit_causal_penalty_model(train, teams_train)
         # Strictly causal post-2025/26 Opta counting-regime scale for DEF/MID
         self.defcon_regime_scale = compute_defcon_regime_scale(train)
         # Dispersion of the averaged defcon rate, from early-stopped nets only.
@@ -1063,11 +1128,12 @@ class NeuralSystem:
             print(f'Neural system trained in {time.time() - t0:.0f}s '
                   f'(defcon r {self.dispersion_r}, regime scale '
                   f'DEF={self.defcon_regime_scale["DEF"]:.3f} '
-                  f'MID={self.defcon_regime_scale["MID"]:.3f})',
+                  f'MID={self.defcon_regime_scale["MID"]:.3f}, '
+                  f'pen a0={self.penalty_model["a0"]:.4f} b1={self.penalty_model["b1"]:.2f})',
                   flush=True)
         keys = ['player_id', 'match_id', 'team', 'opponent', 'forecast_time', 'defcon_position']
         self._heads = _RowCache(self._compute_heads,
-                                list(dict.fromkeys(keys + PLAYER_STATIC + GOALS_STATIC)))
+                                list(dict.fromkeys(keys + PLAYER_STATIC + GOALS_STATIC + NP_GOALS_STATIC)))
         self._mins = _RowCache(self._compute_minutes, keys + list(dict.fromkeys(PLAYER_STATIC + GRID_STATIC)))
         return self
 
@@ -1075,6 +1141,7 @@ class NeuralSystem:
         self.data.augment_unused(frame)
         s, m, g, dc, sv = (e.predict(frame) for e in
                            (self.e_single, self.e_multi, self.e_goals, self.e_defcon, self.e_saves))
+        bps90 = self.e_bps.predict(frame)['bps90'] if hasattr(self, 'e_bps') else m['bps90']
         defcon90 = (dc['defcon90'] + s['defcon90']) / 2
         scales = getattr(self, 'defcon_regime_scale', None)
         if scales and (scales.get('DEF', 1.0) != 1.0 or scales.get('MID', 1.0) != 1.0):
@@ -1088,7 +1155,7 @@ class NeuralSystem:
             defcon90 = defcon90 * mult
         return np.column_stack([(g['goals90'] + s['goals90']) / 2, m['assists90'],
                                 defcon90, sv['saves90'],
-                                m['fouls90'], m['yellow90'], m['bps90']])
+                                m['fouls90'], m['yellow90'], bps90])
 
     def _compute_minutes(self, frame):
         self.data.augment_unused(frame)
@@ -1141,6 +1208,11 @@ class NeuralCount:
 
     def __init__(self, system, name):
         self.system, self.name, self.TARGET = system, name, name
+        self.penalty_model = getattr(system, 'penalty_model', None) if name == 'goals' else None
+        self.is_non_penalty_goals = (name == 'goals') and (self.penalty_model is not None)
+
+    def predict_per90(self, df):
+        return self.system.heads(df, self.name)
 
     def predict(self, df):
         out = self.system.heads(df, self.name) * df['pred_minutes'].to_numpy() / 90

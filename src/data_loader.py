@@ -832,6 +832,8 @@ def merge_fpl_card_data(df: pd.DataFrame, data_dir: str = 'data',
             'red_cards': row.get('red_cards', 0),
             'bonus': row.get('bonus', 0),
             'bps': row.get('bps', np.nan),
+            'clean_sheets': row.get('clean_sheets', np.nan),
+            'goals_conceded': row.get('goals_conceded', np.nan),
             'actual_total_points': row.get('actual_total_points', 0),
             'fpl_position': row.get('fpl_position', pd.NA),
         }
@@ -904,6 +906,8 @@ def merge_fpl_card_data(df: pd.DataFrame, data_dir: str = 'data',
     reds = np.full(len(df), np.nan)
     bonus = np.full(len(df), np.nan)
     bps = np.full(len(df), np.nan)
+    fpl_clean_sheets = np.full(len(df), np.nan)
+    fpl_goals_conceded = np.full(len(df), np.nan)
     fpl_total_pts = np.full(len(df), np.nan)
     fpl_positions = np.full(len(df), None, dtype=object)
     matched = 0
@@ -949,6 +953,8 @@ def merge_fpl_card_data(df: pd.DataFrame, data_dir: str = 'data',
             reds[i] = result['red_cards']
             bonus[i] = result['bonus']
             bps[i] = result['bps']
+            fpl_clean_sheets[i] = result['clean_sheets']
+            fpl_goals_conceded[i] = result['goals_conceded']
             fpl_total_pts[i] = result['actual_total_points']
             matched += 1
 
@@ -957,6 +963,8 @@ def merge_fpl_card_data(df: pd.DataFrame, data_dir: str = 'data',
     df['red_cards'] = reds
     df['bonus'] = bonus
     df['bps'] = bps
+    df['fpl_clean_sheets'] = fpl_clean_sheets
+    df['fpl_goals_conceded'] = fpl_goals_conceded
     df['fpl_total_points'] = fpl_total_pts
     df['fpl_position'] = pd.Series(fpl_positions, index=df.index, dtype='string')
 

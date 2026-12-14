@@ -698,6 +698,254 @@ def reconcile_team_attack_rates(
     return g_out, a * mult_a, mult_g, mult_a
 
 
+DEFAULT_PENALTY_MODEL = {
+    "a0": 0.0778,
+    "b1": 0.865,
+    "w_taker": np.array([2.35, 1.25, 0.30, 0.84], dtype=float),
+}
+
+
+def fit_causal_penalty_model(
+    df_train: pd.DataFrame,
+    teams_train: pd.DataFrame,
+) -> dict:
+    """Fit causal team penalty-goal rate and within-team taker softmax on training rows.
+
+    1. Team penalty-goal Poisson MLE: ``E[pen_goals | match] = a0 * elo_gf ** b1``.
+    2. Within-team taker conditional softmax (outfield players in matches with
+       >= 1 penalty taken, weighted by ``log(minutes / 90)`` exposure) on four
+       shift-safe features:
+       ``[pen_share_roll30, log1p(10*lifetime_pen_xg_per90),
+          log1p(10*pen_xg_per90_roll10), log(clip(lifetime_npxg_per90, 0.02, 1.5))]``.
+
+    Falls back to 7-season defaults on tiny/synthetic training frames.
+    """
+    a0 = float(DEFAULT_PENALTY_MODEL["a0"])
+    b1 = float(DEFAULT_PENALTY_MODEL["b1"])
+    w_taker = DEFAULT_PENALTY_MODEL["w_taker"].copy()
+
+    # 1) Team penalty goals Poisson MLE: lam_pg = a0 * gf^b1
+    if (
+        {"match_id", "team", "penalty_goals"} <= set(df_train.columns)
+        and {"match_id", "team", "opponent"} <= set(teams_train.columns)
+        and ("elo_lambda" in teams_train.columns or "prior_lambda" in teams_train.columns)
+    ):
+        lam_col = "elo_lambda" if "elo_lambda" in teams_train.columns else "prior_lambda"
+        df_t = df_train.assign(_team_key=df_train["team"].astype(str).str.lower().str.strip())
+        pg_mt = df_t.groupby(["match_id", "_team_key"])["penalty_goals"].sum()
+        tm = teams_train.copy()
+        tm["_team_key"] = tm["team"].astype(str).str.lower().str.strip()
+        tm["_opp_key"] = tm["opponent"].astype(str).str.lower().str.strip()
+        opp_lam = tm.set_index(["match_id", "_team_key"])[lam_col].to_dict()
+        tm["elo_gf"] = [opp_lam.get((m, o), np.nan) for m, o in zip(tm["match_id"], tm["_opp_key"])]
+        tm["pen_g"] = tm.set_index(["match_id", "_team_key"]).index.map(pg_mt).fillna(0.0).to_numpy(dtype=float)
+        valid_t = pd.to_numeric(tm["elo_gf"], errors="coerce").notna() & (pd.to_numeric(tm["elo_gf"], errors="coerce") > 0.1)
+        if int(valid_t.sum()) >= 20 and float(tm.loc[valid_t, "pen_g"].sum()) >= 3.0:
+            x = np.log(pd.to_numeric(tm.loc[valid_t, "elo_gf"], errors="coerce").to_numpy(dtype=float))
+            y = tm.loc[valid_t, "pen_g"].to_numpy(dtype=float)
+            res_t = minimize(
+                lambda p: float(np.sum(np.exp(np.clip(p[0] + p[1] * x, -10.0, 5.0)) - y * (p[0] + p[1] * x))),
+                np.array([np.log(a0), b1], dtype=float),
+            )
+            if np.all(np.isfinite(res_t.x)):
+                a0 = float(np.clip(np.exp(res_t.x[0]), 0.02, 0.25))
+                b1 = float(np.clip(res_t.x[1], 0.20, 2.00))
+
+    # 2) Within-team penalty-taker conditional softmax
+    if {"match_id", "team", "minutes"} <= set(df_train.columns):
+        ap = df_train[pd.to_numeric(df_train["minutes"], errors="coerce").fillna(0.0) >= 1.0].copy()
+        if "pen_xg" in ap.columns:
+            ap["_took_pen"] = (pd.to_numeric(ap["pen_xg"], errors="coerce").fillna(0.0) > 0.3).astype(float)
+        elif "penalty_goals" in ap.columns:
+            ap["_took_pen"] = (pd.to_numeric(ap["penalty_goals"], errors="coerce").fillna(0.0) >= 1.0).astype(float)
+        else:
+            ap["_took_pen"] = 0.0
+        ap["_team_key"] = ap["team"].astype(str).str.lower().str.strip()
+        wpen = ap.groupby(["match_id", "_team_key"])["_took_pen"].transform("sum") > 0
+        is_gk = pd.to_numeric(ap.get("is_gk", pd.Series(0, index=ap.index)), errors="coerce").fillna(0).eq(1)
+        sub = ap[wpen & (~is_gk)]
+        groups = []
+        for _, grp in sub.groupby(["match_id", "_team_key"]):
+            yt = grp["_took_pen"].to_numpy(dtype=float)
+            if yt.sum() <= 0 or len(grp) < 2:
+                continue
+            ps = pd.to_numeric(grp.get("pen_share_roll30", pd.Series(0.0, index=grp.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float)
+            lpx = np.log1p(10.0 * pd.to_numeric(grp.get("lifetime_pen_xg_per90", pd.Series(0.0, index=grp.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
+            p10 = np.log1p(10.0 * pd.to_numeric(grp.get("pen_xg_per90_roll10", pd.Series(0.0, index=grp.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
+            np_proxy = np.log(np.clip(pd.to_numeric(grp.get("lifetime_npxg_per90", pd.Series(0.08, index=grp.index)), errors="coerce").fillna(0.08).to_numpy(dtype=float), 0.02, 1.5))
+            lex = np.log(np.clip(pd.to_numeric(grp["minutes"], errors="coerce").to_numpy(dtype=float) / 90.0, 1.0 / 90.0, 1.0))
+            groups.append((np.column_stack([ps, lpx, p10, np_proxy]), lex, yt))
+
+        if len(groups) >= 10:
+            def nll(w: np.ndarray) -> float:
+                val = 0.0
+                for X, lex, yt in groups:
+                    eta = lex + X @ w
+                    eta = eta - eta.max()
+                    lse = np.log(np.sum(np.exp(eta)))
+                    val -= float(np.sum(yt * (eta - lse)))
+                return val + 0.5 * float(np.sum(w ** 2))
+
+            res_w = minimize(nll, np.array([3.0, 1.0, 0.5, 0.5], dtype=float), method="BFGS")
+            if np.all(np.isfinite(res_w.x)):
+                w_taker = res_w.x.astype(float)
+
+    return {"a0": a0, "b1": b1, "w_taker": w_taker}
+
+
+def allocate_team_penalty_goals(
+    frame: pd.DataFrame,
+    np_g90: np.ndarray,
+    p_app: np.ndarray,
+    cond_m: np.ndarray,
+    pen_model: dict,
+    n_draws: int = 500,
+    seed: int = 20261214,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Allocate each club's expected penalty goals via on-pitch Bernoulli softmax.
+
+    Returns ``(uncond_pen_goals, team_pen_goals_per_row)`` where, for every
+    fixture side with at least one outfield player having ``p_app * cond_m > 0``:
+      - ``GK`` players receive exactly ``0.0`` penalty goals;
+      - each player's share is bounded by their expected fraction of minutes on
+        the pitch ``f_on = p_app * cond_m / 90``;
+      - squad penalty goals sum exactly to ``team_pen_goals = a0 * pred_team_goals ** b1``.
+    """
+    n = len(frame)
+    if n == 0 or "team" not in frame.columns:
+        return np.zeros(n, dtype=float), np.zeros(n, dtype=float)
+
+    a0 = float(pen_model.get("a0", DEFAULT_PENALTY_MODEL["a0"]))
+    b1 = float(pen_model.get("b1", DEFAULT_PENALTY_MODEL["b1"]))
+    w = np.asarray(pen_model.get("w_taker", DEFAULT_PENALTY_MODEL["w_taker"]), dtype=float)
+
+    ptg = np.clip(
+        pd.to_numeric(frame.get("pred_team_goals", pd.Series(1.3, index=frame.index)), errors="coerce")
+        .fillna(1.3).to_numpy(dtype=float),
+        0.2, 5.5,
+    )
+    team_pg_row = a0 * (ptg ** b1)
+
+    ps = pd.to_numeric(frame.get("pen_share_roll30", pd.Series(0.0, index=frame.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float)
+    lpx = np.log1p(10.0 * pd.to_numeric(frame.get("lifetime_pen_xg_per90", pd.Series(0.0, index=frame.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
+    p10 = np.log1p(10.0 * pd.to_numeric(frame.get("pen_xg_per90_roll10", pd.Series(0.0, index=frame.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
+    np_thr = np.log(np.clip(np.asarray(np_g90, dtype=float), 0.02, 1.5))
+    scores = w[0] * ps + w[1] * lpx + w[2] * p10 + w[3] * np_thr
+
+    is_gk = pd.to_numeric(frame.get("is_gk", pd.Series(0, index=frame.index)), errors="coerce").fillna(0).eq(1).to_numpy()
+    p_app_arr = np.clip(np.asarray(p_app, dtype=float), 0.0, 1.0)
+    cond_m_arr = np.clip(np.asarray(cond_m, dtype=float), 0.0, 90.0)
+    f_on = np.where(is_gk, 0.0, np.clip(p_app_arr * cond_m_arr / 90.0, 0.0, 1.0))
+
+    teams = frame["team"].to_numpy()
+    if "match_id" in frame.columns:
+        mids = frame["match_id"].to_numpy()
+        keys = list(zip(mids, teams))
+    elif "opponent" in frame.columns:
+        opps = frame["opponent"].to_numpy()
+        keys = list(zip(teams, opps))
+    else:
+        keys = [(t,) for t in teams]
+
+    groups: dict[tuple, list[int]] = {}
+    for i, key in enumerate(keys):
+        groups.setdefault(key, []).append(i)
+
+    rng = np.random.default_rng(seed)
+    uncond_pg = np.zeros(n, dtype=float)
+    for idx_list in groups.values():
+        idx = np.asarray(idx_list)
+        f_g = f_on[idx]
+        if f_g.sum() < 1e-4:
+            continue
+        sc_g = scores[idx]
+        exp_sc = np.exp(sc_g - sc_g.max())
+        on = rng.random((n_draws, len(idx))) < f_g[None, :]
+        w_mat = on * exp_sc[None, :]
+        denom = w_mat.sum(axis=1, keepdims=True)
+        valid_d = denom[:, 0] > 0
+        if not valid_d.any():
+            continue
+        shares = (w_mat[valid_d] / denom[valid_d]).mean(axis=0)
+        tpg = float(np.mean(team_pg_row[idx]))
+        uncond_pg[idx] = tpg * shares
+        team_pg_row[idx] = tpg
+
+    return uncond_pg, team_pg_row
+
+
+def reconcile_np_and_add_penalties(
+    frame: pd.DataFrame,
+    np_g_raw: np.ndarray,
+    a_raw: np.ndarray,
+    np_g90: np.ndarray,
+    p_app: np.ndarray,
+    cond_m: np.ndarray,
+    pen_model: dict,
+    gamma: float = DEFAULT_RECONCILE_GAMMA,
+    assist_gamma: float | None = None,
+    goal_factor: float = DEFAULT_GOAL_PER_TEAM_GOAL,
+    assist_factor: float = DEFAULT_ASSIST_PER_TEAM_GOAL,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Reconcile open-play non-penalty goals, then add causal expected penalty goals.
+
+    Open-play goals are reconciled toward ``max(goal_factor * pred_team_goals - team_pen_goals, 0.10)``
+    so penalty takers never dilute or distort teammates' open-play goal scaling,
+    and then each player's conditional expected penalty goals are added cleanly
+    on top. Assists are reconciled toward ``assist_factor * pred_team_goals``.
+
+    Returns ``(cond_total_goals, cond_assists, pen_goal_share, cond_pen_goals,
+    mult_np_goals, mult_assists)``.
+    """
+    np_g_arr = np.asarray(np_g_raw, dtype=float)
+    a_arr = np.asarray(a_raw, dtype=float)
+    n = len(frame)
+    ones = np.ones(n, dtype=float)
+    if n == 0:
+        return np_g_arr.copy(), a_arr.copy(), np.zeros(0), np.zeros(0), ones, ones.copy()
+
+    if assist_gamma is None:
+        assist_gamma = gamma
+
+    p_app_arr = np.clip(np.asarray(p_app, dtype=float), 0.0, 1.0)
+    uncond_pg, team_pg = allocate_team_penalty_goals(frame, np_g90, p_app_arr, cond_m, pen_model)
+    cond_pg = np.divide(uncond_pg, p_app_arr, out=np.zeros(n, dtype=float), where=p_app_arr > 1e-4)
+
+    if gamma > 0.0 and "pred_team_goals" in frame.columns and "team" in frame.columns:
+        ptg = np.clip(
+            pd.to_numeric(frame["pred_team_goals"], errors="coerce").fillna(1.3).to_numpy(dtype=float),
+            0.2, 5.5,
+        )
+        target_np_ptg = np.maximum(float(goal_factor) * ptg - team_pg, 0.10) / float(goal_factor)
+        f_np = frame.copy()
+        f_np["pred_team_goals"] = target_np_ptg
+        np_g_rec, _, mult_g, _ = reconcile_team_attack_rates(
+            f_np, np_g_arr, a_arr, p_app_arr, cond_m,
+            gamma=gamma, goal_factor=goal_factor, assist_factor=assist_factor,
+            goal_share_tau=1.0,
+        )
+    else:
+        np_g_rec = np_g_arr.copy()
+        mult_g = ones.copy()
+
+    if assist_gamma > 0.0 and "pred_team_goals" in frame.columns and "team" in frame.columns:
+        _, a_rec, _, mult_a = reconcile_team_attack_rates(
+            frame, np_g_arr, a_arr, p_app_arr, cond_m,
+            gamma=assist_gamma, goal_factor=goal_factor, assist_factor=assist_factor,
+            goal_share_tau=1.0,
+        )
+    else:
+        a_rec = a_arr.copy()
+        mult_a = ones.copy()
+
+    tot_g = np_g_rec + cond_pg
+    pen_share = np.clip(
+        np.divide(cond_pg, tot_g, out=np.zeros(n, dtype=float), where=tot_g > 1e-6),
+        0.0, 1.0,
+    )
+    return tot_g, a_rec, pen_share, cond_pg, mult_g, mult_a
+
+
 def load_latest_odds_snapshot(
     gameweek: int,
     season: str,

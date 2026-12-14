@@ -462,10 +462,20 @@ def test_minutes_position_p60_and_gk_floor_preserve_valid_simplex():
     )
     assert np.all(prob_iron >= 0.0)
     np.testing.assert_allclose(prob_iron.sum(axis=1), 1.0)
-    # DEF preserves full 0.976 * 0.984 = 0.9604 instead of shrinking toward 0.94
+    # DEF and FWD preserve full 0.976 * 0.984 = 0.9604 instead of shrinking toward 0.94 / 0.90
     np.testing.assert_allclose(prob_iron[1, 2], 0.976 * 0.984, atol=1e-6)
+    np.testing.assert_allclose(prob_iron[3, 2], 0.976 * 0.984, atol=1e-6)
+    # MID is NOT guarded and blends toward its 0.90 starter p60 floor
+    np.testing.assert_allclose(prob_iron[2, 2], 0.3 * (0.976 * 0.984) + 0.7 * 0.90, atol=1e-6)
     # GK blends raw 0.9604 with its 0.985 starter p60 floor (never dragged down)
     np.testing.assert_allclose(prob_iron[0, 2], 0.3 * (0.976 * 0.984) + 0.7 * 0.985, atol=1e-6)
+    # FWD fallback via is_fwd when fpl_position is absent also activates the guard
+    fwd_only = pd.DataFrame({"is_gk": [0], "is_def": [0], "is_fwd": [1]})
+    prob_fwd_fb, _ = iron_model.predict_distribution(
+        fwd_only, appear_prob=np.array([0.976]), lineup_p_start=np.array([1.0]),
+        lineup_weight=0.7, cap_keepers=True,
+    )
+    np.testing.assert_allclose(prob_fwd_fb[0, 2], 0.976 * 0.984, atol=1e-6)
 
 
 def test_defcon_points_awarded_for_sub_60_appearances_but_not_dnp():
@@ -606,3 +616,228 @@ def test_neural_goals_mean_pool_and_hybrid_xg_target():
     sc_995 = StaticScaler(["lifetime_xg_per90"], hi_pct=99.5).fit(s_df)
     sc_999 = StaticScaler(["lifetime_xg_per90"], hi_pct=99.9).fit(s_df)
     assert sc_999.hi[0] > sc_995.hi[0] + 0.25
+
+
+def test_baseline_bps_tackles_official_fpl_def_and_pen_share_override():
+    from src.models.bonus import BaselineBPSModel, BonusModel
+
+    # 1) Proxy _estimate_baseline_bps uses 1 * tackles (not 2 * tackles)
+    est_df = pd.DataFrame({
+        "minutes": [90, 90],
+        "tackles": [0, 4],
+    })
+    est = BaselineBPSModel()._estimate_baseline_bps(est_df)
+    np.testing.assert_allclose(est.to_numpy(), [6.0, 10.0])
+
+    # 2) Official fpl_clean_sheets / fpl_goals_conceded override full-match _bps_goals_against
+    #    Row 0: DEF off at 70' at 0-0 before an 85' conceded goal -> FPL CS=1 (+12), GC=0 -> baseline = 20 - 12 = 8
+    #    Row 1: DEF on at 75' (<60') concedes 1 goal -> FPL CS=0, GC=1 (-4) -> baseline = 6 - (-4) = 10
+    auth_df = pd.DataFrame({
+        "fpl_position": ["DEF", "DEF"],
+        "minutes": [70, 15],
+        "goals": [0, 0],
+        "assists": [0, 0],
+        "_bps_goals_against": [1, 1],
+        "fpl_clean_sheets": [1.0, 0.0],
+        "fpl_goals_conceded": [0.0, 1.0],
+        "yellow_cards": [0, 0],
+        "red_cards": [0, 0],
+        "bps": [20.0, 6.0],
+    })
+    np.testing.assert_allclose(BaselineBPSModel()._compute_baseline_bps(auth_df), [8.0, 10.0])
+
+    # 3) BonusModel.simulate prefers pred_pen_goal_share over penalty_goal_share_roll10
+    sim_df = pd.DataFrame({
+        "player_id": [1, 2],
+        "player_name": ["Taker", "Fallback"],
+        "team": ["Alpha", "Alpha"],
+        "opponent": ["Beta", "Beta"],
+        "match_id": [1, 1],
+        "season": ["2026/2027", "2026/2027"],
+        "gameweek": [15, 15],
+        "is_home": [1, 1],
+        "fpl_position": ["FWD", "FWD"],
+        "pred_minutes": [90.0, 90.0],
+        "pred_appear_prob": [1.0, 1.0],
+        "pred_team_goals": [2.0, 2.0],
+        "pred_goals_against": [1.0, 1.0],
+        "pred_cs_prob": [0.35, 0.35],
+        "pred_exp_goals": [1.0, 1.0],
+        "pred_exp_assists": [0.2, 0.2],
+        "pred_exp_defcon": [0.0, 0.0],
+        "pred_yellow_prob": [0.0, 0.0],
+        "pred_red_prob": [0.0, 0.0],
+        "pred_exp_saves": [0.0, 0.0],
+        "penalty_goal_share_roll10": [0.0, 1.0],
+        "pred_pen_goal_share": [1.0, np.nan],
+    })
+    bm = BonusModel(n_simulations=300)
+
+    class _StubBase:
+        def predict(self, f):
+            return np.full(len(f), 12.0)
+
+    bm.baseline_model = _StubBase()
+    bm.is_fitted = True
+    draws = bm.simulate(sim_df, np.tile([0.0, 0.0, 1.0], (2, 1)), np.tile([0.0, 20.0, 90.0], (2, 1)), seed=7)
+    # Player 0 uses pred_pen_goal_share=1.0 (all goals are penalties); Player 1 falls back to roll10=1.0
+    np.testing.assert_array_equal(draws["penalty_goals"][:, 0], draws["goals"][:, 0])
+    np.testing.assert_array_equal(draws["penalty_goals"][:, 1], draws["goals"][:, 1])
+    assert draws["goals"][:, 0].sum() > 0 and draws["goals"][:, 1].sum() > 0
+
+
+def test_causal_penalty_model_allocation_and_np_reconciliation():
+    from src.odds import (
+        DEFAULT_PENALTY_MODEL,
+        allocate_team_penalty_goals,
+        fit_causal_penalty_model,
+        reconcile_np_and_add_penalties,
+    )
+
+    # 1) Tiny frame falls back cleanly to 7-season defaults
+    tiny_df = pd.DataFrame({"match_id": [1], "team": ["A"], "minutes": [90], "penalty_goals": [0]})
+    tiny_tm = pd.DataFrame({"match_id": [1], "team": ["A"], "opponent": ["B"], "elo_lambda": [1.3]})
+    fb = fit_causal_penalty_model(tiny_df, tiny_tm)
+    assert np.isclose(fb["a0"], DEFAULT_PENALTY_MODEL["a0"])
+    assert np.isclose(fb["b1"], DEFAULT_PENALTY_MODEL["b1"])
+    np.testing.assert_allclose(fb["w_taker"], DEFAULT_PENALTY_MODEL["w_taker"])
+
+    # 2) Allocation conserves club penalty goals, zeroes GK, respects taker hierarchy & absence
+    squad = pd.DataFrame([
+        {"match_id": 10, "team": "City", "pred_team_goals": 2.4, "is_gk": 0,
+         "pen_share_roll30": 0.90, "lifetime_pen_xg_per90": 0.14, "pen_xg_per90_roll10": 0.12},
+        {"match_id": 10, "team": "City", "pred_team_goals": 2.4, "is_gk": 0,
+         "pen_share_roll30": 0.10, "lifetime_pen_xg_per90": 0.03, "pen_xg_per90_roll10": 0.00},
+        {"match_id": 10, "team": "City", "pred_team_goals": 2.4, "is_gk": 0,
+         "pen_share_roll30": 0.00, "lifetime_pen_xg_per90": 0.00, "pen_xg_per90_roll10": 0.00},
+        {"match_id": 10, "team": "City", "pred_team_goals": 2.4, "is_gk": 1,
+         "pen_share_roll30": 0.99, "lifetime_pen_xg_per90": 0.50, "pen_xg_per90_roll10": 0.50},
+    ])
+    np_g90 = np.array([0.75, 0.30, 0.05, 0.01])
+    p_app = np.array([0.95, 0.90, 0.90, 0.99])
+    cond_m = np.array([86.0, 80.0, 88.0, 90.0])
+
+    uncond_pg, team_pg = allocate_team_penalty_goals(squad, np_g90, p_app, cond_m, DEFAULT_PENALTY_MODEL)
+    expected_tpg = DEFAULT_PENALTY_MODEL["a0"] * (2.4 ** DEFAULT_PENALTY_MODEL["b1"])
+    assert uncond_pg[3] == 0.0  # GK never takes penalties
+    assert np.isclose(uncond_pg.sum(), expected_tpg, atol=1e-6)
+    assert uncond_pg[0] > uncond_pg[1] > uncond_pg[2]
+    assert uncond_pg[0] <= expected_tpg * (p_app[0] * cond_m[0] / 90.0) + 0.02
+
+    # When primary taker is ruled out (p_app=0), backup inherits the penalty share
+    p_app_out = np.array([0.0, 0.95, 0.90, 0.99])
+    uncond_pg_out, _ = allocate_team_penalty_goals(squad, np_g90, p_app_out, cond_m, DEFAULT_PENALTY_MODEL)
+    assert uncond_pg_out[0] == 0.0
+    assert uncond_pg_out[1] > uncond_pg[1] * 2.0
+    assert np.isclose(uncond_pg_out.sum(), expected_tpg, atol=1e-6)
+
+    # 3) Full 11-man squad open-play reconciliation + penalty addition
+    full_rows = [
+        {"match_id": 10, "team": "City", "pred_team_goals": 2.5, "is_gk": 0,
+         "pen_share_roll30": 0.90, "lifetime_pen_xg_per90": 0.14, "pen_xg_per90_roll10": 0.12,
+         "np_g": 0.55, "a": 0.12, "p_app": 0.95, "m": 88.0},
+    ] + [
+        {"match_id": 10, "team": "City", "pred_team_goals": 2.5, "is_gk": 0,
+         "pen_share_roll30": 0.0, "lifetime_pen_xg_per90": 0.0, "pen_xg_per90_roll10": 0.0,
+         "np_g": 0.12, "a": 0.14, "p_app": 0.95, "m": 86.0}
+        for _ in range(9)
+    ] + [
+        {"match_id": 10, "team": "City", "pred_team_goals": 2.5, "is_gk": 1,
+         "pen_share_roll30": 0.0, "lifetime_pen_xg_per90": 0.0, "pen_xg_per90_roll10": 0.0,
+         "np_g": 0.001, "a": 0.01, "p_app": 0.99, "m": 90.0},
+    ]
+    fdf = pd.DataFrame(full_rows)
+    np_g_raw = fdf["np_g"].to_numpy()
+    a_raw = fdf["a"].to_numpy()
+    p_a = fdf["p_app"].to_numpy()
+    c_m = fdf["m"].to_numpy()
+    np_r90 = np_g_raw / (c_m / 90.0)
+    tot_g, a_rec, pen_share, cond_pg, mult_g, mult_a = reconcile_np_and_add_penalties(
+        fdf, np_g_raw, a_raw, np_r90, p_a, c_m, DEFAULT_PENALTY_MODEL, gamma=0.75,
+    )
+    assert np.all((pen_share >= 0.0) & (pen_share <= 1.0))
+    assert pen_share[0] > 0.15 and pen_share[-1] == 0.0
+    assert tot_g[0] > np_g_raw[0] + cond_pg[0]  # both open-play lift & penalty added
+    # Even at gamma=0, penalty goals are still added on top of raw open-play goals
+    tot_g0, a_rec0, _, cond_pg0, mg0, ma0 = reconcile_np_and_add_penalties(
+        fdf, np_g_raw, a_raw, np_r90, p_a, c_m, DEFAULT_PENALTY_MODEL, gamma=0.0,
+    )
+    np.testing.assert_allclose(mg0, 1.0)
+    np.testing.assert_allclose(ma0, 1.0)
+    np.testing.assert_allclose(tot_g0, np_g_raw + cond_pg0)
+    np.testing.assert_allclose(a_rec0, a_raw)
+
+
+def test_non_penalty_event_net_targets_and_pipeline_reconcile_wiring():
+    from types import SimpleNamespace
+    from src.models.neural import (
+        BPS_NET_CFG,
+        BPS_NET_SPEC,
+        EventNet,
+        GOALS_XG_ALPHA,
+        NP_GOALS_STATIC,
+        compute_np_goal_xg_conversion,
+    )
+    from src.odds import DEFAULT_PENALTY_MODEL
+    from src.pipeline import FPLPipeline
+
+    # 1) NP_GOALS_STATIC strips penalty-contaminated columns but keeps npxg / np_goals
+    assert len(NP_GOALS_STATIC) > 50
+    for col in ("lifetime_xg_per90", "lifetime_goals_per90", "xg_per90_roll10",
+                "pen_share_roll30", "lifetime_pen_xg_per90"):
+        assert col not in NP_GOALS_STATIC
+    assert any(c.startswith("npxg") or c.startswith("adj_npxg") for c in NP_GOALS_STATIC)
+    assert BPS_NET_CFG["seeds"] == 5 and BPS_NET_SPEC["ple"] == 8
+
+    # 2) compute_np_goal_xg_conversion computes positional np_goals / npxg ratios
+    tr = pd.DataFrame([
+        {"fpl_position": "FWD", "np_goals": 0.45, "npxg": 0.50} for _ in range(220)
+    ] + [
+        {"fpl_position": "DEF", "np_goals": 0.08, "npxg": 0.10} for _ in range(220)
+    ])
+    conv = compute_np_goal_xg_conversion(tr)
+    assert np.isclose(conv["FWD"], 0.90, atol=1e-5)
+    assert np.isclose(conv["DEF"], 0.80, atol=1e-5)
+
+    # 3) EventNet._targets(non_penalty_goals=True) uses np_goals/npxg without altering BPS target
+    sample = pd.DataFrame([
+        {"match_id": 1, "player_id": 1, "team": "Arsenal", "opponent": "Chelsea",
+         "season": "2026/2027", "minutes": 90,
+         "goals": 2.0, "penalty_goals": 1.0, "np_goals": 1.0, "xg": 1.40, "npxg": 0.60,
+         "assists": 0, "defcon": 0, "defcon_position": "FWD", "fpl_position": "FWD",
+         "saves": 0, "is_gk": 0, "fouls_committed": 0, "yellow_cards": 0,
+         "fpl_clean_sheets": 0.0, "fpl_goals_conceded": 1.0, "bps": 46.0},
+    ])
+    T_tot = EventNet._targets(sample, goals_xg_alpha=GOALS_XG_ALPHA, goal_xg_conv={"FWD": 1.0}, non_penalty_goals=False)
+    T_np = EventNet._targets(sample, goals_xg_alpha=GOALS_XG_ALPHA, goal_xg_conv={"FWD": 0.90}, non_penalty_goals=True)
+    assert np.isclose(T_tot[0, 1], 2.0)
+    assert np.isclose(T_np[0, 1], 1.0)
+    assert np.isclose(T_np[0, 12], 0.25 * 1.0 + 0.75 * (0.60 * 0.90), atol=1e-5)
+    # Exact same BPS target (real goals = 1 open-play FWD +24 & 1 pen +12 -> baseline = 46 - 36 = 10)
+    np.testing.assert_allclose(T_np[0, 10], T_tot[0, 10])
+    assert np.isclose(T_np[0, 10], 10.0)
+
+    # 4) FPLPipeline._reconcile_attack_rates handles non-penalty neural goals end-to-end
+    pipe = FPLPipeline()
+    stub_goals = SimpleNamespace(
+        is_non_penalty_goals=True,
+        penalty_model=DEFAULT_PENALTY_MODEL,
+        predict_per90=lambda df: df["pred_exp_goals"].to_numpy(float) / np.maximum(df["pred_minutes"].to_numpy(float) / 90.0, 1e-4),
+    )
+    frame = pd.DataFrame({
+        "match_id": [1, 1],
+        "team": ["City", "City"],
+        "pred_team_goals": [2.2, 2.2],
+        "is_gk": [0, 0],
+        "pen_share_roll30": [0.95, 0.0],
+        "lifetime_pen_xg_per90": [0.15, 0.0],
+        "pen_xg_per90_roll10": [0.10, 0.0],
+        "pred_appear_prob": [0.95, 0.95],
+        "pred_minutes": [88.0, 88.0],
+        "pred_exp_goals": [0.55, 0.20],
+        "pred_exp_assists": [0.15, 0.25],
+    })
+    out = pipe._reconcile_attack_rates(frame, {"goals": stub_goals}, verbose=False)
+    assert {"pred_pen_goal_share", "pred_pen_goals", "pred_np_goals"} <= set(out.columns)
+    assert out.loc[0, "pred_pen_goals"] > out.loc[1, "pred_pen_goals"] * 5.0
+    assert np.allclose(out["pred_exp_goals"], out["pred_np_goals"] + out["pred_pen_goals"])

@@ -520,6 +520,9 @@ class MinutesModel:
             if 'is_def' in df:
                 def_mask = pd.to_numeric(df['is_def'], errors='coerce').fillna(0).eq(1)
                 pos = pos.where(pos.isin(['GK', 'DEF', 'MID', 'FWD']), np.where(def_mask, 'DEF', ''))
+            if 'is_fwd' in df:
+                fwd_mask = pd.to_numeric(df['is_fwd'], errors='coerce').fillna(0).eq(1)
+                pos = pos.where(pos.isin(['GK', 'DEF', 'MID', 'FWD']), np.where(fwd_mask, 'FWD', ''))
             pos_arr = pos.to_numpy()
             # The hedge applies to who starts, not who plays: a listed starter
             # appears, so appearance takes the feed's floor unblended.
@@ -530,11 +533,11 @@ class MinutesModel:
                 [POSITION_P60_GIVEN_START.get(str(p), base_p60) for p in pos_arr],
                 dtype=float,
             )
-            # Never pull nailed GK/DEF starters below their own model appear * p60_cond
+            # Never pull nailed GK/DEF/FWD starters below their own model appear * p60_cond
             # when the feed confirms them in the XI.
-            is_def_gk = np.isin(pos_arr, ['GK', 'DEF'])
+            is_guarded = np.isin(pos_arr, ['GK', 'DEF', 'FWD'])
             p60_by_pos = np.where(
-                is_def_gk,
+                is_guarded,
                 np.maximum(p60_by_pos, np.clip(appear * p60_cond, 0.0, 0.985)),
                 p60_by_pos,
             )

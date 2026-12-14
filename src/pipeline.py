@@ -23,6 +23,7 @@ from .odds import (
     blend_with_market,
     fetch_live_odds,
     load_latest_odds_snapshot,
+    reconcile_np_and_add_penalties,
     reconcile_team_attack_rates,
     refresh_football_data_odds,
     scale_attackers_for_market,
@@ -1754,7 +1755,33 @@ with open(r"{temp_result_path}", 'w') as f:
         goals_mult = np.ones(len(test), dtype=float)
         assists_mult = np.ones(len(test), dtype=float)
         raw_ga_cache = {}
-        if self.team_reconcile_gamma > 0:
+        np_pen_eval = None
+        is_np_goals = (
+            getattr(fitted['goals'], 'is_non_penalty_goals', False)
+            and getattr(fitted['goals'], 'penalty_model', None) is not None
+        )
+        if is_np_goals:
+            raw_np_g = self._model_predict('goals', fitted['goals'], test)
+            raw_a = self._model_predict('assists', fitted['assists'], test)
+            cond_m_eval = test['pred_minutes'].to_numpy(dtype=float)
+            if hasattr(fitted['goals'], 'predict_per90'):
+                np_g90_eval = np.asarray(fitted['goals'].predict_per90(test), dtype=float)
+            else:
+                np_g90_eval = np.divide(raw_np_g, np.maximum(cond_m_eval / 90.0, 1e-4))
+            tot_g_eval, a_rec_eval, pen_share_eval, cond_pg_eval, _, _ = reconcile_np_and_add_penalties(
+                test,
+                raw_np_g,
+                raw_a,
+                np_g90_eval,
+                np.ones(len(test), dtype=float),
+                cond_m_eval,
+                fitted['goals'].penalty_model,
+                gamma=self.team_reconcile_gamma,
+            )
+            raw_ga_cache['goals'] = tot_g_eval
+            raw_ga_cache['assists'] = a_rec_eval
+            np_pen_eval = (tot_g_eval, a_rec_eval, pen_share_eval, cond_pg_eval)
+        elif self.team_reconcile_gamma > 0:
             raw_ga_cache['goals'] = self._model_predict('goals', fitted['goals'], test)
             raw_ga_cache['assists'] = self._model_predict('assists', fitted['assists'], test)
             _, _, goals_mult, assists_mult = reconcile_team_attack_rates(
@@ -1849,7 +1876,14 @@ with open(r"{temp_result_path}", 'w') as f:
             fitted['cards'] = CardsModel(**self.tuned_params.get('cards', {})).fit(train, verbose=False)
             fitted['bonus'] = BonusModel(n_simulations=self.n_sims).fit(train, verbose=False)
         test = self._predict_player_components(test, fitted)
-        if len(test) == len(goals_mult) and (not np.allclose(goals_mult, 1.0) or not np.allclose(assists_mult, 1.0)):
+        if np_pen_eval is not None and len(test) == len(np_pen_eval[0]):
+            tot_g_eval, a_rec_eval, pen_share_eval, cond_pg_eval = np_pen_eval
+            test['pred_exp_goals'] = tot_g_eval
+            test['pred_exp_assists'] = a_rec_eval
+            test['pred_pen_goal_share'] = pen_share_eval
+            test['pred_pen_goals'] = cond_pg_eval
+            test['pred_np_goals'] = tot_g_eval - cond_pg_eval
+        elif len(test) == len(goals_mult) and (not np.allclose(goals_mult, 1.0) or not np.allclose(assists_mult, 1.0)):
             test['pred_exp_goals'] = test['pred_exp_goals'].to_numpy(dtype=float) * goals_mult
             test['pred_exp_assists'] = test['pred_exp_assists'].to_numpy(dtype=float) * assists_mult
         # Bound memory by processing one deadline at a time; no files/live API calls.
@@ -2508,40 +2542,7 @@ with open(r"{temp_result_path}", 'w') as f:
                       "DefCon uses their FotMob position fallback")
 
         test_df = self._predict_player_components(test_df, self.models)
-        if self.team_reconcile_gamma > 0:
-            g_rec, a_rec, mult_g, mult_a = reconcile_team_attack_rates(
-                test_df,
-                test_df['pred_exp_goals'].to_numpy(dtype=float),
-                test_df['pred_exp_assists'].to_numpy(dtype=float),
-                test_df['pred_appear_prob'].to_numpy(dtype=float),
-                test_df['pred_minutes'].to_numpy(dtype=float),
-                gamma=self.team_reconcile_gamma,
-            )
-            test_df['pred_exp_goals'] = g_rec
-            test_df['pred_exp_assists'] = a_rec
-            if verbose:
-                print(
-                    f"  Team G/A reconciliation (gamma={self.team_reconcile_gamma:.2f}): "
-                    f"goals {mult_g.min():.2f}x–{mult_g.max():.2f}x (mean {mult_g.mean():.3f}x), "
-                    f"assists {mult_a.min():.2f}x–{mult_a.max():.2f}x (mean {mult_a.mean():.3f}x)"
-                )
-        elif (self.model_backend == 'neural'
-                and self.market_odds_weight > 0
-                and self.market_attack_alpha > 0
-                and self._last_market_odds_matched > 0):
-            stats_tg = self._get_stats_team_goals(test_df)
-            g_s, a_s, mult = scale_attackers_for_market(
-                test_df['pred_exp_goals'].to_numpy(),
-                test_df['pred_exp_assists'].to_numpy(),
-                test_df['pred_team_goals'].to_numpy(),
-                stats_tg,
-                alpha=self.market_attack_alpha,
-            )
-            test_df['pred_exp_goals'] = g_s
-            test_df['pred_exp_assists'] = a_s
-            if verbose:
-                print(f"  Market attacker scaling (alpha={self.market_attack_alpha:.2f}): "
-                      f"{mult.min():.2f}x–{mult.max():.2f}x (mean {mult.mean():.3f}x)")
+        test_df = self._reconcile_attack_rates(test_df, self.models, verbose=verbose)
 
         test_df, bonus_sims = self._simulate_points(test_df, probability, state_minutes)
         self.last_simulations = {
@@ -2621,11 +2622,18 @@ with open(r"{temp_result_path}", 'w') as f:
 
             # Sum key prediction columns too
             for col in ['pred_minutes', 'pred_exp_goals', 'pred_exp_assists',
+                        'pred_pen_goals', 'pred_np_goals',
                         'pred_bonus', 'pred_defcon_prob',
                         'pred_yellow_prob', 'pred_red_prob',
                         'pred_exp_saves']:
                 if col in group.columns:
                     base[col] = group[col].sum()
+            if 'pred_pen_goals' in group.columns and 'pred_exp_goals' in group.columns:
+                tot_g_dgw = float(base.get('pred_exp_goals', 0.0) or 0.0)
+                base['pred_pen_goal_share'] = (
+                    float(np.clip(base['pred_pen_goals'] / tot_g_dgw, 0.0, 1.0))
+                    if tot_g_dgw > 1e-6 else 0.0
+                )
 
             # Average probability-based columns (don't sum probabilities)
             for col in ['pred_cs_prob', 'pred_2plus_conceded', 'pred_4plus_conceded',
@@ -4070,6 +4078,90 @@ with open(r"{temp_result_path}", 'w') as f:
                 frame.loc[gk], frame.loc[gk, 'pred_minutes'].to_numpy())
         from scipy.stats import poisson
         frame['pred_4plus_conceded'] = poisson.sf(3, frame['pred_goals_against'])
+        return frame
+
+    def _reconcile_attack_rates(
+        self,
+        frame: pd.DataFrame,
+        models: dict,
+        appear_prob=None,
+        verbose: bool = False,
+        allow_market_fallback: bool = True,
+    ) -> pd.DataFrame:
+        """Reconcile per-club player goal/assist rates and add causal penalties when active."""
+        frame = frame.copy()
+        goals_model = models['goals']
+        p_app = (
+            np.asarray(appear_prob, dtype=float)
+            if appear_prob is not None
+            else frame['pred_appear_prob'].to_numpy(dtype=float)
+        )
+        cond_m = frame['pred_minutes'].to_numpy(dtype=float)
+        raw_g = frame['pred_exp_goals'].to_numpy(dtype=float)
+        raw_a = frame['pred_exp_assists'].to_numpy(dtype=float)
+
+        is_np = (
+            getattr(goals_model, 'is_non_penalty_goals', False)
+            and getattr(goals_model, 'penalty_model', None) is not None
+        )
+        if is_np:
+            if hasattr(goals_model, 'predict_per90'):
+                np_g90 = np.asarray(goals_model.predict_per90(frame), dtype=float)
+            else:
+                np_g90 = np.divide(raw_g, np.maximum(cond_m / 90.0, 1e-4))
+            tot_g, a_rec, pen_share, cond_pg, mult_g, mult_a = reconcile_np_and_add_penalties(
+                frame,
+                raw_g,
+                raw_a,
+                np_g90,
+                p_app,
+                cond_m,
+                goals_model.penalty_model,
+                gamma=self.team_reconcile_gamma,
+            )
+            frame['pred_exp_goals'] = tot_g
+            frame['pred_exp_assists'] = a_rec
+            frame['pred_pen_goal_share'] = pen_share
+            frame['pred_pen_goals'] = cond_pg
+            frame['pred_np_goals'] = tot_g - cond_pg
+            if verbose:
+                print(
+                    f"  Team G/A reconciliation (np/pen, gamma={self.team_reconcile_gamma:.2f}): "
+                    f"open-play goals {mult_g.min():.2f}x–{mult_g.max():.2f}x (mean {mult_g.mean():.3f}x), "
+                    f"assists {mult_a.min():.2f}x–{mult_a.max():.2f}x (mean {mult_a.mean():.3f}x), "
+                    f"mean pen_g {cond_pg.mean():.4f}"
+                )
+        elif self.team_reconcile_gamma > 0:
+            g_rec, a_rec, mult_g, mult_a = reconcile_team_attack_rates(
+                frame, raw_g, raw_a, p_app, cond_m, gamma=self.team_reconcile_gamma,
+            )
+            frame['pred_exp_goals'] = g_rec
+            frame['pred_exp_assists'] = a_rec
+            if verbose:
+                print(
+                    f"  Team G/A reconciliation (gamma={self.team_reconcile_gamma:.2f}): "
+                    f"goals {mult_g.min():.2f}x–{mult_g.max():.2f}x (mean {mult_g.mean():.3f}x), "
+                    f"assists {mult_a.min():.2f}x–{mult_a.max():.2f}x (mean {mult_a.mean():.3f}x)"
+                )
+        elif (
+            allow_market_fallback
+            and self.model_backend == 'neural'
+            and self.market_odds_weight > 0
+            and self.market_attack_alpha > 0
+            and self._last_market_odds_matched > 0
+        ):
+            stats_tg = self._get_stats_team_goals(frame)
+            g_s, a_s, mult = scale_attackers_for_market(
+                raw_g, raw_a, frame['pred_team_goals'].to_numpy(), stats_tg,
+                alpha=self.market_attack_alpha,
+            )
+            frame['pred_exp_goals'] = g_s
+            frame['pred_exp_assists'] = a_s
+            if verbose:
+                print(
+                    f"  Market attacker scaling (alpha={self.market_attack_alpha:.2f}): "
+                    f"{mult.min():.2f}x–{mult.max():.2f}x (mean {mult.mean():.3f}x)"
+                )
         return frame
 
     def _simulate_points(self, frame, probability, state_minutes, models=None,

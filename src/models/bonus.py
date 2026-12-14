@@ -319,14 +319,33 @@ class BaselineBPSModel(ManagerFeatureMixin):
         non_penalty_goals = goals - penalty_goals
         assists = values('assists')
 
-        # Clean sheet: 1 if opponent_goals == 0 and player played 60+ mins
-        opponent_goals = pd.to_numeric(df.get(
+        # Prefer official FPL per-player clean_sheets & goals_conceded when present:
+        # full-match FotMob goal totals mis-score subbed-off / subbed-on players
+        # (e.g. off at 70' at 0-0 before an 85' goal keeps CS=1, GC=0 in FPL;
+        # goals conceded on the pitch deduct GK/DEF BPS regardless of 60').
+        fpl_gc = pd.to_numeric(
+            df.get('fpl_goals_conceded', pd.Series(np.nan, index=df.index)),
+            errors='coerce',
+        )
+        fpl_cs = pd.to_numeric(
+            df.get('fpl_clean_sheets', pd.Series(np.nan, index=df.index)),
+            errors='coerce',
+        )
+        fallback_ga = pd.to_numeric(df.get(
             '_bps_goals_against',
             df.get('opponent_goals', df.get(
                 'goals_conceded', pd.Series(1., index=df.index)))),
             errors='coerce').fillna(1)
         minutes = values('minutes', 60)
-        clean_sheet = ((opponent_goals == 0) & (minutes >= 60)).astype(int)
+        has_fpl_def = fpl_gc.notna() & fpl_cs.notna()
+        clean_sheet = pd.Series(
+            np.where(has_fpl_def, fpl_cs.fillna(0.0), ((fallback_ga == 0) & (minutes >= 60)).astype(float)),
+            index=df.index,
+        )
+        conceded_for_bps = pd.Series(
+            np.where(has_fpl_def, fpl_gc.fillna(0.0), fallback_ga * (minutes >= 60)),
+            index=df.index,
+        )
 
         conceded_bps = fpl_pos.map(lambda p: BPS_RULES['goal_conceded'].get(p, 0))
         yellow, red = values('yellow_cards'), values('red_cards')
@@ -344,7 +363,7 @@ class BaselineBPSModel(ManagerFeatureMixin):
         major_event_bps = (non_penalty_goals * goal_bps +
                            penalty_goals * BPS_RULES['penalty_goal'] +
                            assists * BPS_RULES['assist'] +
-                           clean_sheet * cs_bps + opponent_goals * conceded_bps * (minutes >= 60) +
+                           clean_sheet * cs_bps + conceded_for_bps * conceded_bps +
                            yellow * BPS_RULES['yellow_card'] + red * BPS_RULES['red_card'] +
                            save_event_bps)
 
@@ -380,7 +399,9 @@ class BaselineBPSModel(ManagerFeatureMixin):
         baseline += values('key_passes')
         baseline += 3 * values('big_chances_created')
         baseline += values('accurate_crosses')
-        baseline += 2 * values('tackles')
+        # FotMob logs total tackles attempted/won; FPL 2026/27 scores net tackles
+        # (+2 won, -1 lost), which tracks ~1.0x FotMob tackles (r=0.96+ across 66k rows).
+        baseline += values('tackles')
         baseline += values('successful_dribbles')
         baseline += 9 * values('clearance_off_the_line')
         baseline += values('was_fouled')
@@ -657,7 +678,12 @@ class BonusModel:
             groups.setdefault(key, []).append(i)
         goal_mean = np.maximum(vector('pred_exp_goals'), 0)
         assist_mean = np.maximum(vector('pred_exp_assists'), 0)
-        penalty_share = np.clip(vector('penalty_goal_share_roll10'), 0, 1)
+        if 'pred_pen_goal_share' in frame.columns:
+            pen_override = pd.to_numeric(frame['pred_pen_goal_share'], errors='coerce').to_numpy(dtype=float)
+            pen_fallback = vector('penalty_goal_share_roll10')
+            penalty_share = np.clip(np.where(np.isfinite(pen_override), pen_override, pen_fallback), 0, 1)
+        else:
+            penalty_share = np.clip(vector('penalty_goal_share_roll10'), 0, 1)
         team_mean = np.maximum(vector('pred_team_goals', 1.3), .001)
         ga_mean = np.maximum(vector('pred_goals_against', 1.3), .001)
 
