@@ -701,8 +701,26 @@ def reconcile_team_attack_rates(
 DEFAULT_PENALTY_MODEL = {
     "a0": 0.0778,
     "b1": 0.865,
-    "w_taker": np.array([2.35, 1.25, 0.30, 0.84], dtype=float),
+    "w_taker": np.array([2.20, 1.07, 0.28, 0.53, -2.85, 0.14], dtype=float),
 }
+
+
+def _resolve_position_flags(frame: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``(is_gk, is_def, is_fwd)`` float arrays preferring ``fpl_position`` with FotMob fallback."""
+    z = pd.Series(0, index=frame.index)
+    fp = (
+        frame["fpl_position"].astype("string").str.upper().fillna("")
+        if "fpl_position" in frame.columns
+        else pd.Series("", index=frame.index, dtype="string")
+    )
+    valid = fp.isin(["GK", "DEF", "MID", "FWD"])
+    gk_fm = pd.to_numeric(frame.get("is_gk", z), errors="coerce").fillna(0).eq(1)
+    def_fm = pd.to_numeric(frame.get("is_def", z), errors="coerce").fillna(0).eq(1)
+    fwd_fm = pd.to_numeric(frame.get("is_fwd", z), errors="coerce").fillna(0).eq(1)
+    is_gk = np.where(valid, fp.eq("GK"), gk_fm).astype(float)
+    is_def = np.where(valid, fp.eq("DEF"), def_fm).astype(float)
+    is_fwd = np.where(valid, fp.eq("FWD"), fwd_fm).astype(float)
+    return is_gk, is_def, is_fwd
 
 
 def fit_causal_penalty_model(
@@ -713,10 +731,11 @@ def fit_causal_penalty_model(
 
     1. Team penalty-goal Poisson MLE: ``E[pen_goals | match] = a0 * elo_gf ** b1``.
     2. Within-team taker conditional softmax (outfield players in matches with
-       >= 1 penalty taken, weighted by ``log(minutes / 90)`` exposure) on four
+       >= 1 penalty taken, weighted by ``log(minutes / 90)`` exposure) on six
        shift-safe features:
        ``[pen_share_roll30, log1p(10*lifetime_pen_xg_per90),
-          log1p(10*pen_xg_per90_roll10), log(clip(lifetime_npxg_per90, 0.02, 1.5))]``.
+          log1p(10*pen_xg_per90_roll10), log(clip(lifetime_npxg_per90, 0.02, 1.5)),
+          is_def, is_fwd]``.
 
     Falls back to 7-season defaults on tiny/synthetic training frames.
     """
@@ -751,7 +770,7 @@ def fit_causal_penalty_model(
                 a0 = float(np.clip(np.exp(res_t.x[0]), 0.02, 0.25))
                 b1 = float(np.clip(res_t.x[1], 0.20, 2.00))
 
-    # 2) Within-team penalty-taker conditional softmax
+    # 2) Within-team penalty-taker conditional softmax (6 params including is_def / is_fwd)
     if {"match_id", "team", "minutes"} <= set(df_train.columns):
         ap = df_train[pd.to_numeric(df_train["minutes"], errors="coerce").fillna(0.0) >= 1.0].copy()
         if "pen_xg" in ap.columns:
@@ -762,8 +781,8 @@ def fit_causal_penalty_model(
             ap["_took_pen"] = 0.0
         ap["_team_key"] = ap["team"].astype(str).str.lower().str.strip()
         wpen = ap.groupby(["match_id", "_team_key"])["_took_pen"].transform("sum") > 0
-        is_gk = pd.to_numeric(ap.get("is_gk", pd.Series(0, index=ap.index)), errors="coerce").fillna(0).eq(1)
-        sub = ap[wpen & (~is_gk)]
+        is_gk, _, _ = _resolve_position_flags(ap)
+        sub = ap[wpen & (is_gk == 0.0)]
         groups = []
         for _, grp in sub.groupby(["match_id", "_team_key"]):
             yt = grp["_took_pen"].to_numpy(dtype=float)
@@ -773,8 +792,9 @@ def fit_causal_penalty_model(
             lpx = np.log1p(10.0 * pd.to_numeric(grp.get("lifetime_pen_xg_per90", pd.Series(0.0, index=grp.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
             p10 = np.log1p(10.0 * pd.to_numeric(grp.get("pen_xg_per90_roll10", pd.Series(0.0, index=grp.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
             np_proxy = np.log(np.clip(pd.to_numeric(grp.get("lifetime_npxg_per90", pd.Series(0.08, index=grp.index)), errors="coerce").fillna(0.08).to_numpy(dtype=float), 0.02, 1.5))
+            _, idef, ifwd = _resolve_position_flags(grp)
             lex = np.log(np.clip(pd.to_numeric(grp["minutes"], errors="coerce").to_numpy(dtype=float) / 90.0, 1.0 / 90.0, 1.0))
-            groups.append((np.column_stack([ps, lpx, p10, np_proxy]), lex, yt))
+            groups.append((np.column_stack([ps, lpx, p10, np_proxy, idef, ifwd]), lex, yt))
 
         if len(groups) >= 10:
             def nll(w: np.ndarray) -> float:
@@ -786,7 +806,7 @@ def fit_causal_penalty_model(
                     val -= float(np.sum(yt * (eta - lse)))
                 return val + 0.5 * float(np.sum(w ** 2))
 
-            res_w = minimize(nll, np.array([3.0, 1.0, 0.5, 0.5], dtype=float), method="BFGS")
+            res_w = minimize(nll, np.array([2.5, 1.2, 0.3, 0.7, -2.0, 0.2], dtype=float), method="BFGS")
             if np.all(np.isfinite(res_w.x)):
                 w_taker = res_w.x.astype(float)
 
@@ -830,12 +850,14 @@ def allocate_team_penalty_goals(
     lpx = np.log1p(10.0 * pd.to_numeric(frame.get("lifetime_pen_xg_per90", pd.Series(0.0, index=frame.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
     p10 = np.log1p(10.0 * pd.to_numeric(frame.get("pen_xg_per90_roll10", pd.Series(0.0, index=frame.index)), errors="coerce").fillna(0.0).clip(0.0, 1.0).to_numpy(dtype=float))
     np_thr = np.log(np.clip(np.asarray(np_g90, dtype=float), 0.02, 1.5))
+    is_gk, is_def, is_fwd = _resolve_position_flags(frame)
     scores = w[0] * ps + w[1] * lpx + w[2] * p10 + w[3] * np_thr
+    if len(w) >= 6:
+        scores = scores + w[4] * is_def + w[5] * is_fwd
 
-    is_gk = pd.to_numeric(frame.get("is_gk", pd.Series(0, index=frame.index)), errors="coerce").fillna(0).eq(1).to_numpy()
     p_app_arr = np.clip(np.asarray(p_app, dtype=float), 0.0, 1.0)
     cond_m_arr = np.clip(np.asarray(cond_m, dtype=float), 0.0, 90.0)
-    f_on = np.where(is_gk, 0.0, np.clip(p_app_arr * cond_m_arr / 90.0, 0.0, 1.0))
+    f_on = np.where(is_gk == 1.0, 0.0, np.clip(p_app_arr * cond_m_arr / 90.0, 0.0, 1.0))
 
     teams = frame["team"].to_numpy()
     if "match_id" in frame.columns:

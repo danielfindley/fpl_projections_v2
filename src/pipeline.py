@@ -375,6 +375,10 @@ class FPLPipeline:
         train = chronological_frame(train.copy())
         if teams is None:
             teams = CleanSheetModel().prepare_team_features(train)
+        if 'mkt_goals_against' not in teams.columns and self.market_odds_weight > 0:
+            odds_hist = self._load_historical_odds_for_eval()
+            if odds_hist is not None and not odds_hist.empty:
+                teams = attach_market_odds(teams, odds_hist)
         self.neural_system = NeuralSystem(self.n_sims, verbose).fit(self.df, train, teams)
         return self.neural_system.models()
 

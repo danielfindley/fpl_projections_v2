@@ -19,14 +19,18 @@ Components (the recipe frozen from the 2025/26 GW29-38 and 2026/27 GW1-10 holdou
 * minutes: a split P(60+ | appears) classifier plus start/sub minute regressors
   (GRU), with P(60+) averaged with a 3-class grid net (did not play / 1-59 / 60+)
   trained on every eligible fixture, which also gives P(appear);
-* events: per-90 Poisson rates on a log(minutes/90) exposure offset. Non-penalty
-  goals average a dedicated single-task net (``NP_GOALS_STATIC``, 35-match mean
-  pool) and a multi-task PLE net, while penalty goals are modeled separately via
-  a causal team penalty-rate + within-team taker softmax; defcon averages a
-  single-task and a multi-task net; assists, fouls and yellow cards come from a
-  second multi-task net; baseline BPS and saves each have dedicated single-task
-  nets. The defcon Negative Binomial ``r`` comes from early-stopped nets scored
-  on their own validation slice (the refit nets are in-sample: r 23.8 vs 18.5);
+* events: per-90 Poisson rates on a log(minutes/90) exposure offset plus a
+  strictly causal per-position log(team_gf / 1.36) fixture offset on goals and
+  assists (using opening pre-match team priors during training and live blended
+  ``pred_team_goals`` at inference). Non-penalty goals blend a 35-match mean-pool
+  net (0.40), a multi-task PLE net (0.40), and a 15-match recency GRU net (0.20),
+  while penalty goals are modeled separately via a causal team penalty-rate and
+  6-param within-team taker softmax; assists blend a dedicated 25-match mean-pool
+  net (0.50) with the multi-task net (0.50); defcon averages a single-task and a
+  multi-task net; fouls and yellow cards come from the multi-task net; baseline
+  BPS and saves each have dedicated single-task nets. The defcon Negative
+  Binomial ``r`` comes from early-stopped nets scored on their own validation
+  slice (the refit nets are in-sample: r 23.8 vs 18.5);
 * goals conceded: a no-offset team net, 10 seeds.
 
 ``NeuralSystem.models()`` returns objects with the XGBoost models' interfaces,
@@ -37,6 +41,7 @@ import time
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -356,6 +361,17 @@ NP_GOALS_STATIC = [
     if not any(c.startswith(p) or p in c for p in _PEN_CONTAM)
     or c.startswith(('npxg', 'np_goals', 'adj_npxg', 'lifetime_npxg', 'lifetime_np_goals'))
 ]
+# Focused creative static feature set for the dedicated assists net.
+ASSISTS_STATIC = [c for c in dict.fromkeys(
+    AssistsModel.FEATURES
+    + ['is_home', 'team_xga_roll30', 'opp_xga_roll30',
+       'minutes_roll5', 'minutes_roll10', 'lifetime_minutes', 'lifetime_appearances',
+       'lifetime_xa_per90', 'lifetime_assists_per90', 'xa_per90_roll10', 'adj_xa_per90_roll5',
+       'key_passes_per90_roll10', 'big_chances_created_per90_roll5',
+       'accurate_crosses_per90_roll5', 'corners_per90_roll10', 'corner_share_roll30',
+       'player_sos_att_roll3']
+    + POSITIONS + FPL_POSITIONS
+) if c not in EXCLUDE]
 APP_TOKENS = ['minutes', 'goals', 'assists', 'xg', 'npxg', 'xa', 'shots', 'key_passes',
               'penalty_goals', 'touches_in_opposition_box', 'fotmob_rating', 'is_home',
               'defcon', 'saves', 'fouls_committed', 'yellow_cards', 'bps_target',
@@ -458,7 +474,8 @@ class Data:
             return
         t_norm = teams['_team'] if '_team' in teams else teams['team'].map(normalize_team_name)
         cols = [
-            'prior_lambda', 'elo_lambda', 'elo_team_att', 'elo_team_def',
+            'prior_lambda', 'elo_lambda', 'mkt_goals_against',
+            'elo_team_att', 'elo_team_def',
             'elo_opp_att', 'elo_opp_def', 'elo_recent5_opp_def', 'elo_recent5_opp_att',
         ]
         vals = {c: (pd.to_numeric(teams[c], errors='coerce').to_numpy(float)
@@ -521,6 +538,60 @@ class Data:
         for c, v in arrs.items():
             out[c] = v
         return out
+
+    def causal_team_gf(self, rows: pd.DataFrame) -> np.ndarray:
+        """Strictly causal team expected goals for EventNet's multiplicative fixture offset.
+
+        Uses ``pred_team_goals`` when present and finite (at inference / holdout
+        evaluation, where TeamNet + live/opening market odds are already blended),
+        and otherwise falls back to the strictly pre-match matchup prior
+        ``0.65 * sqrt(prior_gf * elo_gf) + 0.35 * opening_mkt_gf`` (or pure
+        ``sqrt(prior_gf * elo_gf)`` when market odds are absent).
+        """
+        n = len(rows)
+        if n == 0:
+            return np.zeros(0, dtype=float)
+        ptg = None
+        ptg_valid = None
+        if 'pred_team_goals' in rows.columns:
+            ptg = pd.to_numeric(rows['pred_team_goals'], errors='coerce').to_numpy(dtype=float)
+            ptg_valid = np.isfinite(ptg) & (ptg > 0.1)
+            if ptg_valid.all():
+                return np.clip(ptg, 0.25, 4.5)
+        if not {'match_id', 'team', 'opponent'} <= set(rows.columns):
+            out = np.full(n, 1.36, dtype=float)
+            if ptg is not None and ptg_valid is not None and ptg_valid.any():
+                out = np.where(ptg_valid, np.clip(ptg, 0.25, 4.5), out)
+            return out
+        # Ensure matchup priors are populated for any unseen prediction fixtures.
+        mids = rows['match_id'].to_numpy()
+        tn = rows['team'].map(normalize_team_name).to_numpy()
+        on = rows['opponent'].map(normalize_team_name).to_numpy()
+        if any((m, o) not in self._matchup_lookup for m, o in zip(mids, on)):
+            self.add_matchup(rows)
+        out = np.full(n, 1.36, dtype=float)
+        for i, (m, o) in enumerate(zip(mids, on)):
+            opp = self._matchup_lookup.get((m, o))
+            if not opp:
+                continue
+            p = opp.get('prior_lambda', np.nan)
+            e = opp.get('elo_lambda', np.nan)
+            mk = opp.get('mkt_goals_against', np.nan)
+            if np.isfinite(p) and np.isfinite(e) and p > 0.1 and e > 0.1:
+                st = float(np.sqrt(np.clip(p, 0.3, 4.0) * np.clip(e, 0.3, 4.0)))
+            elif np.isfinite(e) and e > 0.1:
+                st = float(np.clip(e, 0.3, 4.0))
+            elif np.isfinite(p) and p > 0.1:
+                st = float(np.clip(p, 0.3, 4.0))
+            else:
+                st = 1.36
+            if np.isfinite(mk) and mk > 0.1:
+                out[i] = 0.65 * st + 0.35 * float(np.clip(mk, 0.25, 4.5))
+            else:
+                out[i] = st
+        if ptg is not None and ptg_valid is not None and ptg_valid.any():
+            out = np.where(ptg_valid, np.clip(ptg, 0.25, 4.5), out)
+        return np.clip(out, 0.25, 4.5)
 
     def add_rest(self, rows):
         """log days since the club's and the player's last result before the deadline.
@@ -753,6 +824,91 @@ class GridMinutesNet:
 
 EVENTS = ['goals', 'assists', 'defcon', 'saves', 'fouls', 'yellow', 'bps']
 GOALS_XG_ALPHA = 0.75
+_DEFAULT_GOAL_ELASTICITY = {'GK': 0.0, 'DEF': 0.50, 'MID': 0.70, 'FWD': 0.70}
+_DEFAULT_ASSIST_ELASTICITY = {'GK': 0.0, 'DEF': 0.90, 'MID': 0.70, 'FWD': 0.70}
+
+
+def _resolve_positions(frame: pd.DataFrame) -> np.ndarray:
+    """Resolve player position preferring ``fpl_position`` with FotMob fallback.
+
+    Historical pre-2025/26 training rows often lack ``fpl_position`` (~28k rows);
+    falling back to FotMob ``is_gk/is_def/is_mid/is_fwd`` prevents those rows
+    from silently receiving default 1.0 conversion or all-zero position flags.
+    """
+    fp = (frame['fpl_position'].astype('string').str.upper().fillna('')
+          if 'fpl_position' in frame.columns else pd.Series('', index=frame.index, dtype='string'))
+    valid = fp.isin(['GK', 'DEF', 'MID', 'FWD'])
+    z = pd.Series(0, index=frame.index)
+    is_gk = pd.to_numeric(frame.get('is_gk', z), errors='coerce').fillna(0).eq(1)
+    is_def = pd.to_numeric(frame.get('is_def', z), errors='coerce').fillna(0).eq(1)
+    is_mid = pd.to_numeric(frame.get('is_mid', z), errors='coerce').fillna(0).eq(1)
+    is_fwd = pd.to_numeric(frame.get('is_fwd', z), errors='coerce').fillna(0).eq(1)
+    fm = np.where(is_gk, 'GK', np.where(is_def, 'DEF', np.where(is_mid, 'MID', np.where(is_fwd, 'FWD', ''))))
+    return np.where(valid.to_numpy(), fp.to_numpy(), fm)
+
+
+def _fill_fpl_position_flags(frame: pd.DataFrame) -> pd.DataFrame:
+    """Backfill ``fpl_is_def/mid/fwd`` on rows missing ``fpl_position`` via FotMob fallback."""
+    f = frame.copy()
+    pos = _resolve_positions(f)
+    has_pos = np.isin(pos, ['GK', 'DEF', 'MID', 'FWD'])
+    if has_pos.any():
+        f['fpl_is_def'] = np.where(has_pos, (pos == 'DEF').astype(float), num(f, 'fpl_is_def', 0.0))
+        f['fpl_is_mid'] = np.where(has_pos, (pos == 'MID').astype(float), num(f, 'fpl_is_mid', 0.0))
+        f['fpl_is_fwd'] = np.where(has_pos, (pos == 'FWD').astype(float), num(f, 'fpl_is_fwd', 0.0))
+    return f
+
+
+def fit_causal_position_elasticity(
+    train: pd.DataFrame,
+    team_gf: np.ndarray,
+    col: str = 'np_goals',
+    min_pos_rows: int = 200,
+    min_players: int = 20,
+) -> dict[str, float]:
+    """Strictly in-train conditional Poisson MLE of within-player fixture elasticity by position.
+
+    Estimates ``beta[pos]`` in ``E[y_{p,t}] ~ minutes_{p,t} * (team_gf_t / 1.36) ** beta[pos]``
+    using exact within-player fixed effects (eliminating player-quality confounding).
+    Falls back cleanly to multi-season defaults on tiny/synthetic training frames.
+    """
+    defaults = _DEFAULT_ASSIST_ELASTICITY if col == 'assists' else _DEFAULT_GOAL_ELASTICITY
+    out = dict(defaults)
+    if col not in train.columns or 'player_id' not in train.columns or 'minutes' not in train.columns:
+        return out
+    pos = _resolve_positions(train)
+    y_all = pd.to_numeric(train[col], errors='coerce').fillna(0.0).to_numpy(dtype=float)
+    ex_all = np.clip(pd.to_numeric(train['minutes'], errors='coerce').fillna(0.0).to_numpy(dtype=float) / 90.0,
+                     1.0 / 90.0, 1.0)
+    x_all = np.log(np.clip(np.asarray(team_gf, dtype=float), 0.25, 4.5) / 1.36)
+    pids_all = train['player_id'].to_numpy()
+    for p in ('DEF', 'MID', 'FWD'):
+        m = (pos == p) & np.isfinite(y_all) & (y_all >= 0.0) & np.isfinite(x_all)
+        if int(m.sum()) < min_pos_rows:
+            continue
+        pids, y, x, ex = pids_all[m], y_all[m], x_all[m], ex_all[m]
+        order = np.argsort(pids, kind='stable')
+        pids, y, x, ex = pids[order], y[order], x[order], ex[order]
+        edges = np.flatnonzero(np.r_[True, pids[1:] != pids[:-1], True])
+        spans = [(a, b) for a, b in zip(edges[:-1], edges[1:]) if (b - a) >= 3 and y[a:b].sum() > 0]
+        if len(spans) < min_players:
+            continue
+
+        def fe_nll(b):
+            beta = float(b[0])
+            val = 0.0
+            for a, b_idx in spans:
+                ya, xa, exa = y[a:b_idx], x[a:b_idx], ex[a:b_idx]
+                lp = beta * xa + np.log(exa)
+                ml = lp.max()
+                lse = ml + np.log(np.sum(np.exp(lp - ml)))
+                val -= float(np.sum(ya * lp) - ya.sum() * lse)
+            return val
+
+        opt = minimize(fe_nll, [defaults[p]], method='BFGS')
+        if np.isfinite(opt.x[0]):
+            out[p] = float(np.clip(opt.x[0], 0.20, 1.20))
+    return out
 
 
 def compute_goal_xg_conversion(train: pd.DataFrame,
@@ -776,8 +932,7 @@ def compute_goal_xg_conversion(train: pd.DataFrame,
     if not fin.any() or xg[fin].sum() < min_pos_xg:
         return out
     overall = float(np.clip(g[fin].sum() / xg[fin].sum(), 0.75, 1.25))
-    pos = (train['fpl_position'].astype('string').str.upper().fillna('').to_numpy()
-           if 'fpl_position' in train else np.full(len(train), '', dtype=object))
+    pos = _resolve_positions(train)
     for p in ('GK', 'DEF', 'MID', 'FWD'):
         m = fin & (pos == p)
         if int(m.sum()) >= min_pos_rows and float(xg[m].sum()) >= min_pos_xg:
@@ -800,31 +955,46 @@ def compute_np_goal_xg_conversion(train: pd.DataFrame,
     if not fin.any() or xg[fin].sum() < min_pos_xg:
         return out
     overall = float(np.clip(g[fin].sum() / xg[fin].sum(), 0.75, 1.25))
-    pos = (train['fpl_position'].astype('string').str.upper().fillna('').to_numpy()
-           if 'fpl_position' in train else np.full(len(train), '', dtype=object))
+    pos = _resolve_positions(train)
     for p in ('GK', 'DEF', 'MID', 'FWD'):
         m = fin & (pos == p)
         if int(m.sum()) >= min_pos_rows and float(xg[m].sum()) >= min_pos_xg:
-            out[p] = float(np.clip(g[m].sum() / xg[m].sum(), 0.70, 1.30))
+            out[p] = float(np.clip(g[m].sum() / xg[m].sum(), 0.65, 1.30))
         else:
             out[p] = 1.0 if p == 'GK' else overall
     return out
 
 
 class EventNet:
-    """Per-90 rates with a log(actual minutes/90) exposure offset."""
+    """Per-90 rates with log(actual minutes/90) and optional causal fixture offsets."""
 
     def __init__(self, data, cfg, spec, tasks=None, static_cols=None,
-                 goals_xg_alpha=GOALS_XG_ALPHA, non_penalty_goals=False):
+                 goals_xg_alpha=GOALS_XG_ALPHA, non_penalty_goals=False,
+                 goal_fixture_offset=False, assist_fixture_offset=False):
         cols = static_cols if static_cols is not None else PLAYER_STATIC
+        self.data = data
         self.cfg, self.inp = cfg, Inputs(data, cols, spec)
         self.tasks = tasks or EVENTS
         self.goals_xg_alpha = float(goals_xg_alpha)
         self.non_penalty_goals = bool(non_penalty_goals)
+        self.goal_fixture_offset = bool(goal_fixture_offset)
+        self.assist_fixture_offset = bool(assist_fixture_offset)
+        self.beta_goals = {'GK': 0.0, 'DEF': 0.0, 'MID': 0.0, 'FWD': 0.0}
+        self.beta_assists = {'GK': 0.0, 'DEF': 0.0, 'MID': 0.0, 'FWD': 0.0}
+
+    @staticmethod
+    def _fixture_offset(frame: pd.DataFrame, beta_map: dict[str, float],
+                        team_gf: np.ndarray) -> np.ndarray:
+        if not beta_map or all(abs(v) < 1e-8 for v in beta_map.values()):
+            return np.zeros(len(frame), dtype=np.float32)
+        pos = _resolve_positions(frame)
+        b = np.array([beta_map.get(p, 0.0) for p in pos], dtype=np.float32)
+        return (b * np.log(np.clip(np.asarray(team_gf, dtype=float), 0.25, 4.5) / 1.36)).astype(np.float32)
 
     @staticmethod
     def _targets(f, goals_xg_alpha: float = 0.0, goal_xg_conv: dict[str, float] | None = None,
-                 non_penalty_goals: bool = False):
+                 non_penalty_goals: bool = False,
+                 g_off: np.ndarray | None = None, a_off: np.ndarray | None = None):
         minutes = num(f, 'minutes').to_numpy()
         # Always compute baseline BPS with real total goals (never mutate goals).
         bps, auth = baseline_bps_target(f)
@@ -845,14 +1015,15 @@ class EventNet:
         if goals_xg_alpha > 0.0 and xg_col in f:
             xg = num(f, xg_col).to_numpy(np.float32)
             conv = goal_xg_conv or {}
-            pos = (f['fpl_position'].astype('string').str.upper().fillna('').to_numpy()
-                   if 'fpl_position' in f else np.full(len(f), '', dtype=object))
+            pos = _resolve_positions(f)
             c_arr = np.array([conv.get(p, 1.0) for p in pos], dtype=np.float32)
             fin = np.isfinite(xg) & (xg >= 0.0)
             y_xg_cal = np.where(fin, xg * c_arr, y_g)
             y_g_train = ((1.0 - goals_xg_alpha) * y_g + goals_xg_alpha * y_xg_cal).astype(np.float32)
         else:
             y_g_train = y_g
+        g_off_arr = np.zeros(len(f), dtype=np.float32) if g_off is None else np.asarray(g_off, dtype=np.float32)
+        a_off_arr = np.zeros(len(f), dtype=np.float32) if a_off is None else np.asarray(a_off, dtype=np.float32)
         return np.column_stack([
             expo, y_g, num(f, 'assists').fillna(0),
             num(f, 'defcon').fillna(0),
@@ -862,34 +1033,52 @@ class EventNet:
             np.nan_to_num(bps.to_numpy() / np.maximum(expo, 1 / 90)),
             np.where(minutes >= 60, expo, 0) * np.where(auth, 5., 1.),
             y_g_train,
+            g_off_arr,
+            a_off_arr,
         ]).astype(np.float32)
 
     def fit(self, train):
-        train = train.sort_values('forecast_time', kind='stable')
+        train = _fill_fpl_position_flags(train.sort_values('forecast_time', kind='stable'))
         X, S = self.inp.build(train, fit=True)
         self.valid = valid_split(train)
+        tr_only = train.loc[~self.valid]
         # Compute positional goal/xG conversion strictly on the training fold
         # (excluding the validation slice during early stopping) to avoid leakage.
         if self.goals_xg_alpha > 0.0:
             conv_fn = compute_np_goal_xg_conversion if self.non_penalty_goals else compute_goal_xg_conversion
-            conv_fit = conv_fn(train.loc[~self.valid])
+            conv_fit = conv_fn(tr_only)
         else:
             conv_fit = {}
         self.goal_xg_conv = conv_fit
+        if self.goal_fixture_offset or self.assist_fixture_offset:
+            gf_tr = self.data.causal_team_gf(train)
+            if self.goal_fixture_offset:
+                g_col = 'np_goals' if (self.non_penalty_goals and 'np_goals' in train) else 'goals'
+                self.beta_goals = fit_causal_position_elasticity(tr_only, gf_tr[~self.valid], g_col)
+            if self.assist_fixture_offset:
+                self.beta_assists = fit_causal_position_elasticity(tr_only, gf_tr[~self.valid], 'assists')
+            g_off = self._fixture_offset(train, self.beta_goals, gf_tr)
+            a_off = self._fixture_offset(train, self.beta_assists, gf_tr)
+        else:
+            g_off = np.zeros(len(train), dtype=np.float32)
+            a_off = np.zeros(len(train), dtype=np.float32)
         T = self._targets(
             train,
             goals_xg_alpha=self.goals_xg_alpha,
             goal_xg_conv=conv_fit,
             non_penalty_goals=self.non_penalty_goals,
+            g_off=g_off,
+            a_off=a_off,
         )
         tasks, ex = self.tasks, T[:, 0]
         idx = {t: i for i, t in enumerate(tasks)}
         # Start each head at its pooled per-90 rate (multi-task scaling otherwise
         # crushes defcon), then scale each task by that constant predictor's loss.
-        rate = lambda y, w=1: np.log(max((y * w).sum() / (ex * w).sum(), 1e-4))
-        init = {'goals': rate(T[:, 1]), 'assists': rate(T[:, 2]), 'defcon': rate(T[:, 3], T[:, 4]),
-                'saves': rate(T[:, 5], T[:, 6]), 'fouls': rate(T[:, 7]), 'yellow': rate(T[:, 8], T[:, 9]),
-                'bps': float((T[:, 11] * T[:, 10] / 10).sum() / T[:, 11].sum())}
+        rate = lambda y, w=1, off=0: np.log(max((y * w).sum() / (ex * np.exp(off) * w).sum(), 1e-4))
+        init = {'goals': rate(T[:, 1], 1, T[:, 13]), 'assists': rate(T[:, 2], 1, T[:, 14]),
+                'defcon': rate(T[:, 3], T[:, 4]), 'saves': rate(T[:, 5], T[:, 6]),
+                'fouls': rate(T[:, 7]), 'yellow': rate(T[:, 8], T[:, 9]),
+                'bps': float((T[:, 11] * T[:, 10] / 10).sum() / max(T[:, 11].sum(), 1.0))}
         cfg = {**self.cfg, 'bias_init': [init[t] for t in tasks], 'n_out': len(tasks)}
         state = {'scale': None}
 
@@ -903,12 +1092,12 @@ class EventNet:
                     # Train on conversion-calibrated hybrid (goals + xG) for lower
                     # gradient variance, but ALWAYS evaluate early stopping on real goals.
                     target = t[:, 12] if torch.is_grad_enabled() else t[:, 1]
-                    term = poisson_dev(z + le, target)
+                    term = poisson_dev(z + le + t[:, 13], target)
                     terms.append(term)
                     if scale_terms is not None:
-                        scale_terms.append(poisson_dev(z + le, t[:, 1]))
+                        scale_terms.append(poisson_dev(z + le + t[:, 13], t[:, 1]))
                 elif name == 'assists':
-                    term = poisson_dev(z + le, t[:, 2])
+                    term = poisson_dev(z + le + t[:, 14], t[:, 2])
                     terms.append(term)
                     if scale_terms is not None:
                         scale_terms.append(term)
@@ -955,11 +1144,28 @@ class EventNet:
         return self
 
     def predict(self, rows):
-        X, S = self.inp.build(rows)
+        r = _fill_fpl_position_flags(rows)
+        X, S = self.inp.build(r)
         o = predict_nets(self.nets, X, S)
+        use_g = bool(getattr(self, 'goal_fixture_offset', False))
+        use_a = bool(getattr(self, 'assist_fixture_offset', False))
+        if use_g or use_a:
+            gf = self.data.causal_team_gf(r)
+            g_off = self._fixture_offset(r, self.beta_goals, gf) if use_g else np.zeros(len(r), dtype=np.float32)
+            a_off = self._fixture_offset(r, self.beta_assists, gf) if use_a else np.zeros(len(r), dtype=np.float32)
+        else:
+            g_off = np.zeros(len(r), dtype=np.float32)
+            a_off = np.zeros(len(r), dtype=np.float32)
         out = pd.DataFrame(index=rows.index)
         for i, name in enumerate(self.tasks):
-            out[f'{name}90'] = o[:, :, i].mean(0) * 10 if name == 'bps' else np.exp(o[:, :, i]).mean(0)
+            if name == 'bps':
+                out['bps90'] = o[:, :, i].mean(0) * 10
+            elif name == 'goals':
+                out['goals90'] = np.exp(o[:, :, i] + g_off[None, :]).mean(0)
+            elif name == 'assists':
+                out['assists90'] = np.exp(o[:, :, i] + a_off[None, :]).mean(0)
+            else:
+                out[f'{name}90'] = np.exp(o[:, :, i]).mean(0)
         return out
 
 
@@ -1068,6 +1274,14 @@ EVENT_RAW = {'app': 20, 'cal': 10, 'team': 10, 'matchup': True}
 # lifetime xG/90), stronger regularization, and 5 seeds.
 EVENT_GOALS_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.30, 'wd': 1e-3, 'refit': True, 'pool': 'mean'}
 EVENT_GOALS_SPEC = {'app': 35, 'cal': 10, 'team': 10, 'ple': 8, 'matchup': True, 'hi_pct': 99.9}
+# Short-horizon GRU recency head for open-play goals (captures role/form shifts
+# without over-reacting, blended 0.20 alongside 0.40 e_goals + 0.40 e_single).
+EVENT_GOALS_REC_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.30, 'wd': 1e-3, 'refit': True, **GRU}
+EVENT_GOALS_REC_SPEC = {'app': 15, 'cal': 10, 'team': 10, 'ple': 8, 'matchup': True, 'hi_pct': 99.9}
+# Dedicated assists head (5 seeds, 25-match mean pool, ASSISTS_STATIC, 99.9% clip,
+# blended 50/50 with e_multi, both using the causal fixture exposure offset).
+EVENT_ASSISTS_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.30, 'wd': 1e-3, 'refit': True, 'pool': 'mean'}
+EVENT_ASSISTS_SPEC = {'app': 25, 'cal': 10, 'team': 10, 'ple': 8, 'matchup': True, 'hi_pct': 99.9}
 # Dedicated baseline-BPS head (5 seeds, PLE=8, dropout=0.30, wd=1e-3):
 # isolates BPS regression from goal/assist/defcon multi-task interference.
 BPS_NET_CFG = {'seeds': 5, 'lr': 3e-4, 'dropout': 0.30, 'wd': 1e-3, 'refit': True}
@@ -1106,10 +1320,19 @@ class NeuralSystem:
         d = self.data = Data(df, teams)
         self.minutes = MinutesNet(d, MINUTES_CFG, MINUTES_SPEC).fit(train)
         self.grid = GridMinutesNet(d, GRID_CFG, GRID_SPEC).fit(train)
-        self.e_single = EventNet(d, EVENT_CFG, EVENT_PLE, non_penalty_goals=True).fit(train)
-        self.e_multi = EventNet(d, EVENT_CFG, EVENT_RAW).fit(train)
+        self.e_single = EventNet(d, EVENT_CFG, EVENT_PLE, non_penalty_goals=True,
+                                 goal_fixture_offset=True).fit(train)
+        self.e_multi = EventNet(d, EVENT_CFG, EVENT_RAW,
+                                assist_fixture_offset=True).fit(train)
         self.e_goals = EventNet(d, EVENT_GOALS_CFG, EVENT_GOALS_SPEC, ['goals'],
-                                static_cols=NP_GOALS_STATIC, non_penalty_goals=True).fit(train)
+                                static_cols=NP_GOALS_STATIC, non_penalty_goals=True,
+                                goal_fixture_offset=True).fit(train)
+        self.e_goals_rec = EventNet(d, EVENT_GOALS_REC_CFG, EVENT_GOALS_REC_SPEC, ['goals'],
+                                    static_cols=NP_GOALS_STATIC, non_penalty_goals=True,
+                                    goal_fixture_offset=True).fit(train)
+        self.e_assists = EventNet(d, EVENT_ASSISTS_CFG, EVENT_ASSISTS_SPEC, ['assists'],
+                                  static_cols=ASSISTS_STATIC, goals_xg_alpha=0.0,
+                                  assist_fixture_offset=True).fit(train)
         self.e_bps = EventNet(d, BPS_NET_CFG, BPS_NET_SPEC, ['bps'],
                               goals_xg_alpha=0.0).fit(train)
         self.e_defcon = EventNet(d, EVENT_CFG, EVENT_PLE, ['defcon']).fit(train)
@@ -1129,11 +1352,15 @@ class NeuralSystem:
                   f'(defcon r {self.dispersion_r}, regime scale '
                   f'DEF={self.defcon_regime_scale["DEF"]:.3f} '
                   f'MID={self.defcon_regime_scale["MID"]:.3f}, '
+                  f'beta_g FWD={self.e_goals.beta_goals["FWD"]:.2f} '
+                  f'DEF={self.e_goals.beta_goals["DEF"]:.2f}, '
                   f'pen a0={self.penalty_model["a0"]:.4f} b1={self.penalty_model["b1"]:.2f})',
                   flush=True)
-        keys = ['player_id', 'match_id', 'team', 'opponent', 'forecast_time', 'defcon_position']
+        keys = ['player_id', 'match_id', 'team', 'opponent', 'forecast_time',
+                'fpl_position', 'defcon_position', 'pred_team_goals']
         self._heads = _RowCache(self._compute_heads,
-                                list(dict.fromkeys(keys + PLAYER_STATIC + GOALS_STATIC + NP_GOALS_STATIC)))
+                                list(dict.fromkeys(keys + PLAYER_STATIC + GOALS_STATIC
+                                                   + NP_GOALS_STATIC + ASSISTS_STATIC)))
         self._mins = _RowCache(self._compute_minutes, keys + list(dict.fromkeys(PLAYER_STATIC + GRID_STATIC)))
         return self
 
@@ -1142,6 +1369,16 @@ class NeuralSystem:
         s, m, g, dc, sv = (e.predict(frame) for e in
                            (self.e_single, self.e_multi, self.e_goals, self.e_defcon, self.e_saves))
         bps90 = self.e_bps.predict(frame)['bps90'] if hasattr(self, 'e_bps') else m['bps90']
+        if hasattr(self, 'e_goals_rec'):
+            gr = self.e_goals_rec.predict(frame)['goals90']
+            np_goals90 = 0.40 * g['goals90'] + 0.40 * s['goals90'] + 0.20 * gr
+        else:
+            np_goals90 = 0.50 * (g['goals90'] + s['goals90'])
+        if hasattr(self, 'e_assists'):
+            ast = self.e_assists.predict(frame)['assists90']
+            assists90 = 0.50 * m['assists90'] + 0.50 * ast
+        else:
+            assists90 = m['assists90']
         defcon90 = (dc['defcon90'] + s['defcon90']) / 2
         scales = getattr(self, 'defcon_regime_scale', None)
         if scales and (scales.get('DEF', 1.0) != 1.0 or scales.get('MID', 1.0) != 1.0):
@@ -1153,7 +1390,7 @@ class NeuralSystem:
                 np.where(dc_pos == 'MID', scales.get('MID', 1.0), 1.0),
             )
             defcon90 = defcon90 * mult
-        return np.column_stack([(g['goals90'] + s['goals90']) / 2, m['assists90'],
+        return np.column_stack([np_goals90, assists90,
                                 defcon90, sv['saves90'],
                                 m['fouls90'], m['yellow90'], bps90])
 

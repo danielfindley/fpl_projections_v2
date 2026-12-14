@@ -841,3 +841,150 @@ def test_non_penalty_event_net_targets_and_pipeline_reconcile_wiring():
     assert {"pred_pen_goal_share", "pred_pen_goals", "pred_np_goals"} <= set(out.columns)
     assert out.loc[0, "pred_pen_goals"] > out.loc[1, "pred_pen_goals"] * 5.0
     assert np.allclose(out["pred_exp_goals"], out["pred_np_goals"] + out["pred_pen_goals"])
+
+
+def test_six_param_penalty_softmax_suppresses_defenders_and_keeps_legacy_compat():
+    from src.odds import DEFAULT_PENALTY_MODEL, allocate_team_penalty_goals
+
+    assert len(DEFAULT_PENALTY_MODEL["w_taker"]) == 6
+    assert DEFAULT_PENALTY_MODEL["w_taker"][4] < -1.5  # strong negative weight on is_def
+
+    # Equal non-penalty rates and zero prior pen history: DEF must get far less than MID/FWD
+    df = pd.DataFrame({
+        "match_id": [1, 1, 1],
+        "team": ["Arsenal", "Arsenal", "Arsenal"],
+        "pred_team_goals": [2.0, 2.0, 2.0],
+        "fpl_position": ["FWD", "MID", "DEF"],
+        "is_gk": [0, 0, 0],
+        "pen_share_roll30": [0.0, 0.0, 0.0],
+        "lifetime_pen_xg_per90": [0.0, 0.0, 0.0],
+        "pen_xg_per90_roll10": [0.0, 0.0, 0.0],
+    })
+    np_g90 = np.array([0.25, 0.25, 0.25])
+    p_app = np.array([0.95, 0.95, 0.95])
+    cond_m = np.array([90.0, 90.0, 90.0])
+
+    pg6, team_pg6 = allocate_team_penalty_goals(df, np_g90, p_app, cond_m, DEFAULT_PENALTY_MODEL)
+    assert pg6[0] > pg6[1] > pg6[2] * 5.0
+    assert pg6[2] < 0.01
+    assert np.isclose(pg6.sum(), team_pg6[0], rtol=1e-6)
+
+    # FotMob fallback when fpl_position is missing
+    df_fm = df.drop(columns=["fpl_position"]).assign(is_def=[0, 0, 1], is_fwd=[1, 0, 0])
+    pg_fm, team_pg_fm = allocate_team_penalty_goals(df_fm, np_g90, p_app, cond_m, DEFAULT_PENALTY_MODEL)
+    np.testing.assert_allclose(pg_fm, pg6)
+    np.testing.assert_allclose(team_pg_fm, team_pg6)
+
+    # Legacy 4-param w_taker remains backwards-compatible
+    legacy_model = {
+        "a0": DEFAULT_PENALTY_MODEL["a0"],
+        "b1": DEFAULT_PENALTY_MODEL["b1"],
+        "w_taker": DEFAULT_PENALTY_MODEL["w_taker"][:4].copy(),
+    }
+    pg4, team_pg4 = allocate_team_penalty_goals(df, np_g90, p_app, cond_m, legacy_model)
+    assert np.all(np.isfinite(pg4))
+    assert np.isclose(pg4.sum(), team_pg4[0], rtol=1e-6)
+    assert np.max(pg4) - np.min(pg4) < 0.02  # symmetric up to MC draw noise
+
+
+def test_position_fallback_fixture_elasticity_and_new_neural_specs():
+    from src.models.neural import (
+        ASSISTS_STATIC,
+        EVENT_ASSISTS_CFG,
+        EVENT_ASSISTS_SPEC,
+        EVENT_GOALS_REC_CFG,
+        EVENT_GOALS_REC_SPEC,
+        Data,
+        EventNet,
+        _fill_fpl_position_flags,
+        _resolve_positions,
+        compute_np_goal_xg_conversion,
+        fit_causal_position_elasticity,
+    )
+
+    # 1) New neural head specs are configured as validated
+    assert EVENT_GOALS_REC_CFG["seeds"] == 5 and EVENT_GOALS_REC_CFG["kind"] == "gru"
+    assert EVENT_GOALS_REC_SPEC["app"] == 15 and EVENT_GOALS_REC_SPEC["hi_pct"] == 99.9
+    assert EVENT_ASSISTS_CFG["seeds"] == 5 and EVENT_ASSISTS_CFG["pool"] == "mean"
+    assert EVENT_ASSISTS_SPEC["app"] == 25 and EVENT_ASSISTS_SPEC["hi_pct"] == 99.9
+    assert "xa_per90_roll10" in ASSISTS_STATIC and "key_passes_per90_roll10" in ASSISTS_STATIC
+
+    # 2) _resolve_positions & _fill_fpl_position_flags rescue historical missing fpl_position rows
+    hist = pd.DataFrame({
+        "fpl_position": [np.nan, "MID", None, "GK"],
+        "is_gk": [0, 0, 0, 1],
+        "is_def": [1, 0, 0, 0],
+        "is_mid": [0, 1, 0, 0],
+        "is_fwd": [0, 0, 1, 0],
+        "fpl_is_def": [0.0, 0.0, 0.0, 0.0],
+        "fpl_is_mid": [0.0, 1.0, 0.0, 0.0],
+        "fpl_is_fwd": [0.0, 0.0, 0.0, 0.0],
+    })
+    assert list(_resolve_positions(hist)) == ["DEF", "MID", "FWD", "GK"]
+    filled = _fill_fpl_position_flags(hist)
+    assert list(filled["fpl_is_def"]) == [1.0, 0.0, 0.0, 0.0]
+    assert list(filled["fpl_is_mid"]) == [0.0, 1.0, 0.0, 0.0]
+    assert list(filled["fpl_is_fwd"]) == [0.0, 0.0, 1.0, 0.0]
+
+    # Conversion ratios also resolve FotMob positions when fpl_position is absent
+    tr_conv = pd.DataFrame([
+        {"is_def": 1, "is_fwd": 0, "np_goals": 0.08, "npxg": 0.10} for _ in range(220)
+    ] + [
+        {"is_def": 0, "is_fwd": 1, "np_goals": 0.45, "npxg": 0.50} for _ in range(220)
+    ])
+    conv = compute_np_goal_xg_conversion(tr_conv)
+    assert np.isclose(conv["DEF"], 0.80, atol=1e-5)
+    assert np.isclose(conv["FWD"], 0.90, atol=1e-5)
+
+    # 3) fit_causal_position_elasticity falls back cleanly on tiny frames and recovers
+    #    higher elasticity for elastic FWDs vs flat DEFs on a synthetic panel
+    tiny = pd.DataFrame({"player_id": [1, 2], "fpl_position": ["FWD", "DEF"],
+                         "minutes": [90, 90], "np_goals": [1.0, 0.0]})
+    fb = fit_causal_position_elasticity(tiny, np.array([1.5, 1.5]), "np_goals")
+    assert 0.4 <= fb["DEF"] < fb["FWD"] <= 0.8
+
+    rng = np.random.default_rng(7)
+    rows = []
+    gf_list = []
+    for p_idx in range(30):
+        for g_idx in range(12):
+            gf = float(rng.choice([0.75, 1.35, 2.40]))
+            # FWD rate scales ~ gf^0.85; DEF rate scales ~ gf^0.30
+            rows.append({"player_id": p_idx, "fpl_position": "FWD", "minutes": 90.0,
+                         "np_goals": float(rng.poisson(0.45 * (gf / 1.36) ** 0.85))})
+            gf_list.append(gf)
+            rows.append({"player_id": 100 + p_idx, "fpl_position": "DEF", "minutes": 90.0,
+                         "np_goals": float(rng.poisson(0.20 * (gf / 1.36) ** 0.30))})
+            gf_list.append(gf)
+    panel = pd.DataFrame(rows)
+    betas = fit_causal_position_elasticity(panel, np.array(gf_list), "np_goals")
+    assert betas["FWD"] > betas["DEF"] + 0.20
+    assert 0.55 <= betas["FWD"] <= 1.15
+    assert 0.20 <= betas["DEF"] <= 0.60
+
+    # 4) EventNet._fixture_offset & Data.causal_team_gf behave monotonically and respect live pred_team_goals
+    beta_map = {"GK": 0.0, "DEF": 0.45, "MID": 0.70, "FWD": 0.75}
+    sample = pd.DataFrame({"fpl_position": ["DEF", "FWD", "FWD"]})
+    off = EventNet._fixture_offset(sample, beta_map, np.array([2.20, 2.20, 0.75]))
+    assert off[1] > off[0] > 0.0  # smash fixture lifts FWD more than DEF
+    assert off[2] < 0.0           # tough fixture penalizes FWD
+
+    d_stub = Data.__new__(Data)
+    d_stub._matchup_lookup = {
+        (10, "liverpool"): {"prior_lambda": 0.80, "elo_lambda": 0.90, "mkt_goals_against": 0.70},
+        (11, "wolves"): {"prior_lambda": 2.00, "elo_lambda": 2.20, "mkt_goals_against": 2.40},
+    }
+    q = pd.DataFrame({
+        "match_id": [10, 11],
+        "team": ["Leeds", "Brentford"],
+        "opponent": ["Liverpool", "Wolves"],
+    })
+    gf_prior = d_stub.causal_team_gf(q)
+    expected0 = 0.65 * np.sqrt(0.80 * 0.90) + 0.35 * 0.70
+    expected1 = 0.65 * np.sqrt(2.00 * 2.20) + 0.35 * 2.40
+    np.testing.assert_allclose(gf_prior, [expected0, expected1], rtol=1e-5)
+
+    # Live pred_team_goals overrides matchup prior (including partial-NaN fallback)
+    q_live = q.assign(pred_team_goals=[0.78, np.nan])
+    gf_live = d_stub.causal_team_gf(q_live)
+    np.testing.assert_allclose(gf_live, [0.78, expected1], rtol=1e-5)
