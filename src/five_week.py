@@ -502,7 +502,7 @@ class FiveWeekForecaster:
         future = p._predict_player_components(future, p.models)
         if hasattr(p, "_reconcile_attack_rates"):
             future = p._reconcile_attack_rates(
-                future, p.models, verbose=False, allow_market_fallback=False,
+                future, p.models, verbose=False, allow_market_fallback=(horizon == 1),
             )
         future, draws = p._simulate_points(
             future, probability, state_minutes, n_simulations=self.n_sims, seed=seed)

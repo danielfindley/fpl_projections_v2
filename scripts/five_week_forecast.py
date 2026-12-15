@@ -31,6 +31,7 @@ from src.five_week import (
     current_durability,
 )
 from src.five_week_viz import build_report_payload, render_five_week_html
+from src.odds import load_latest_odds_snapshot
 from src.pipeline import FPLPipeline
 
 
@@ -195,6 +196,15 @@ def main() -> int:
         print(f"GW{gameweeks[0]} lineups: {snapshots[-1].name}")
     else:
         print(f"GW{gameweeks[0]} lineups: no snapshot saved; minutes model only")
+
+    # Same for the GW+1 match odds the weekly deploy blended in (read-only snapshot).
+    odds = load_latest_odds_snapshot(gameweeks[0], season, data_dir=ROOT / "data")
+    if not odds.empty:
+        pipeline.last_odds = odds
+        pipeline._last_odds_gameweek = gameweeks[0]
+        print(f"GW{gameweeks[0]} odds: {len(odds)} fixtures from snapshot")
+    else:
+        print(f"GW{gameweeks[0]} odds: no snapshot saved; pure stats")
 
     live_availability = data_loader.get_fpl_availability()
     inclusive_availability = _inclusive_availability(live_availability)
