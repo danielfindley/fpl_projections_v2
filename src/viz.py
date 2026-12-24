@@ -801,15 +801,22 @@ def generate_distribution_html(
     last_gw_review=None,
     free_hit=None,
 ):
-    """Generate a self-contained responsive HTML file with four tabs.
+    """Generate a self-contained responsive HTML file with five tabs.
 
     Player Projections (default) holds the desktop D3 ridge plot and the
     mobile card layout as inert ``<template>`` elements; at load time one is
     picked by viewport width (<=768px activates mobile). Teams holds the
-    fixture forecasts, FH Squad the ``optimizer.pick_free_hit`` squad, and
-    Model Performance last week's review plus the holdout metrics.
+    fixture forecasts, FH Squad the ``optimizer.pick_free_hit`` squad,
+    Model Performance last week's review plus the holdout metrics, and
+    Model Architecture interactive layered neural schematics plus the
+    end-to-end odds/reconciliation/simulation pipeline diagram.
     ``squad`` is accepted for archived callers but is not rendered.
     """
+    from .viz_architecture import (
+        ARCHITECTURE_CSS,
+        ARCHITECTURE_JS,
+        build_architecture_html,
+    )
     players_data, all_totals_flat = _build_player_data(predictions, simulations, top_n, predictions_per_fixture)
 
     all_flat = np.concatenate(all_totals_flat)
@@ -837,14 +844,18 @@ def generate_distribution_html(
     html = html.replace('__MOBILE_BODY__', m_body)
     html = html.replace('__MOBILE_SCRIPT__', m_script)
     html = html.replace('/*__DATA__*/null', json.dumps(data))
-    html = html.replace('__N_SIMS__', f'{len(all_totals_flat[0]):,}')
+    n_sims_label = f'{len(all_totals_flat[0]):,}'
+    html = html.replace('__N_SIMS__', n_sims_label)
     html = html.replace('__PAGE_TITLE__', f'{gw_label} FPL Projections'.strip())
+    html = html.replace('/*__ARCH_CSS__*/', ARCHITECTURE_CSS)
+    html = html.replace('/*__ARCH_JS__*/', ARCHITECTURE_JS)
     html = html.replace('<!--__LASTGW__-->', _build_last_gw_html(last_gw_review))
     html = html.replace('<!--__METRICS__-->', _build_metrics_html(
         metrics, predictions, predictions_per_fixture, gameweek))
     html = html.replace('<!--__FIXTURES__-->', _build_fixture_forecasts_html(
         predictions_per_fixture, gameweek))
     html = html.replace('<!--__FREEHIT__-->', _build_free_hit_html(free_hit, gameweek))
+    html = html.replace('<!--__ARCHITECTURE__-->', build_architecture_html(n_sims_label))
 
     Path(output_path).write_text(html, encoding='utf-8')
     print(f"Distribution visualization saved to: {output_path}")
@@ -1576,6 +1587,7 @@ html,body{background:#0d1117;color:#c9d1d9;font-family:-apple-system,BlinkMacSys
   .fh-stats > div{min-width:0;padding:6px 10px}
   .fh-stats span{font-size:15px}
 }
+/*__ARCH_CSS__*/
 </style>
 </head>
 <body>
@@ -1587,6 +1599,7 @@ html,body{background:#0d1117;color:#c9d1d9;font-family:-apple-system,BlinkMacSys
       <button class="tab" data-tab="teams" role="tab">Teams</button>
       <button class="tab" data-tab="free-hit" role="tab">FH Squad</button>
       <button class="tab" data-tab="performance" role="tab"><span class="long">Model Performance</span><span class="short">Performance</span></button>
+      <button class="tab" data-tab="architecture" role="tab"><span class="long">Model Architecture</span><span class="short">Arch</span></button>
     </nav>
   </div>
 </div>
@@ -1595,6 +1608,7 @@ html,body{background:#0d1117;color:#c9d1d9;font-family:-apple-system,BlinkMacSys
 <section class="panel" id="tab-teams" hidden><div class="static-panel"><!--__FIXTURES__--></div></section>
 <section class="panel" id="tab-free-hit" hidden><!--__FREEHIT__--></section>
 <section class="panel" id="tab-performance" hidden><div class="perf-grid"><div><!--__LASTGW__--></div><div><!--__METRICS__--></div></div></section>
+<section class="panel" id="tab-architecture" hidden><!--__ARCHITECTURE__--></section>
 </main>
 <template id="desktop-tmpl">
 <style>
@@ -1650,6 +1664,7 @@ document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () =>
 }));
 if (location.hash) showTab(location.hash.slice(1));
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1) || 'players'));
+/*__ARCH_JS__*/
 </script>
 </body>
 </html>
