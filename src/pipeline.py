@@ -16,12 +16,17 @@ from .models import GoalsModel, AssistsModel, MinutesModel, DefconModel, CleanSh
 from .models.minutes import StarterClassifier, StarterMinutesModel, SubMinutesModel, ALL_FEATURES as MINUTES_ALL_FEATURES, STARTER_FEATURES, SUB_FEATURES
 from .experiment_log import log_experiment, get_history, get_best_run, log_predictions, get_predictions, clear_experiments
 from .odds import (
+    DEFAULT_ATGS_WEIGHT,
     DEFAULT_ATTACK_ALPHA,
     DEFAULT_MARKET_WEIGHT,
     DEFAULT_RECONCILE_GAMMA,
+    attach_atgs_odds,
     attach_market_odds,
+    blend_atgs_goals,
     blend_with_market,
+    fetch_live_atgs_odds,
     fetch_live_odds,
+    load_latest_atgs_snapshot,
     load_latest_odds_snapshot,
     reconcile_np_and_add_penalties,
     reconcile_team_attack_rates,
@@ -151,9 +156,13 @@ class FPLPipeline:
         self.market_odds_weight = DEFAULT_MARKET_WEIGHT
         self.market_attack_alpha = DEFAULT_ATTACK_ALPHA
         self.team_reconcile_gamma = DEFAULT_RECONCILE_GAMMA
+        self.atgs_odds_weight = DEFAULT_ATGS_WEIGHT
         self.last_odds = None
         self._last_odds_gameweek = None
+        self.last_atgs_odds = None
+        self._last_atgs_gameweek = None
         self._last_market_odds_matched = 0
+        self._last_atgs_blended = 0
         self._last_stats_clean_sheet_match_predictions = {}
         self._hist_odds_cache = None
         if self.model_backend not in BACKENDS:
@@ -2547,6 +2556,38 @@ with open(r"{temp_result_path}", 'w') as f:
 
         test_df = self._predict_player_components(test_df, self.models)
         test_df = self._reconcile_attack_rates(test_df, self.models, verbose=verbose)
+        self._last_atgs_blended = 0
+        atgs_for_gw = getattr(self, 'last_atgs_odds', None)
+        atgs_gw = getattr(self, '_last_atgs_gameweek', None)
+        if (atgs_for_gw is not None and not atgs_for_gw.empty
+                and self.atgs_odds_weight > 0
+                and (atgs_gw is None or int(atgs_gw) == int(gameweek))):
+            test_df = attach_atgs_odds(test_df, atgs_for_gw, verbose=verbose)
+            g_atgs, n_blended, n_sides = blend_atgs_goals(
+                test_df,
+                test_df['pred_exp_goals'].to_numpy(dtype=float),
+                test_df['pred_appear_prob'].to_numpy(dtype=float),
+                test_df['pred_minutes'].to_numpy(dtype=float),
+                weight=self.atgs_odds_weight,
+            )
+            test_df['pred_exp_goals'] = g_atgs
+            if 'pred_pen_goals' in test_df.columns:
+                cond_pg = np.minimum(
+                    pd.to_numeric(test_df['pred_pen_goals'], errors='coerce').fillna(0.0).to_numpy(dtype=float),
+                    g_atgs,
+                )
+                test_df['pred_pen_goals'] = cond_pg
+                test_df['pred_np_goals'] = np.maximum(g_atgs - cond_pg, 0.0)
+                test_df['pred_pen_goal_share'] = np.clip(
+                    np.divide(cond_pg, g_atgs, out=np.zeros(len(g_atgs), dtype=float), where=g_atgs > 1e-6),
+                    0.0, 1.0,
+                )
+            self._last_atgs_blended = int(n_blended)
+            if verbose and n_blended > 0:
+                print(
+                    f"  ATGS player odds blend (w={self.atgs_odds_weight:.2f}): "
+                    f"blended {n_blended} players across {n_sides} team-sides"
+                )
 
         test_df, bonus_sims = self._simulate_points(test_df, probability, state_minutes)
         self.last_simulations = {
@@ -3079,6 +3120,8 @@ with open(r"{temp_result_path}", 'w') as f:
     def load_odds(self, gameweek: int = None, season: str = '2026/2027',
                   api_key: str = None, snapshot: bool = True,
                   refresh_historical: bool = False,
+                  include_atgs: bool = True,
+                  use_cached_atgs: bool = False,
                   verbose: bool = True) -> pd.DataFrame:
         """Fetch live pre-deadline match odds and arm them for the next predict() call.
 
@@ -3132,7 +3175,59 @@ with open(r"{temp_result_path}", 'w') as f:
                 print(f"    {r.home_norm.title():<26} {r.mkt_lam_home:.2f} (CS {r.mkt_cs_home:.0%}) "
                       f"vs {r.away_norm.title():<26} {r.mkt_lam_away:.2f} (CS {r.mkt_cs_away:.0%}) "
                       f"[{r.odds_source}]")
+        if include_atgs:
+            self.load_atgs_odds(
+                gameweek=gameweek, season=season, api_key=api_key,
+                snapshot=snapshot, use_cache=use_cached_atgs, verbose=verbose,
+            )
         return odds
+
+    def load_atgs_odds(self, gameweek: int = None, season: str = '2026/2027',
+                       api_key: str = None, snapshot: bool = True,
+                       regions: str = 'uk', use_cache: bool = False,
+                       verbose: bool = True) -> pd.DataFrame:
+        """Fetch live UK Anytime Goalscorer (ATGS) player odds and arm them for predict().
+
+        Uses The Odds API (<=10 credits/GW on ``regions='uk'``) when
+        ``THE_ODDS_API_KEY`` is configured, falling back to any cached
+        ``data/odds/atgs_gw{N}_*.csv`` snapshot. Set ``use_cache=True`` to
+        reuse the latest saved snapshot for ``gameweek`` without spending API
+        credits. Gracefully leaves ``self.last_atgs_odds = None`` when unavailable.
+        """
+        atgs = pd.DataFrame()
+        if use_cache and gameweek is not None:
+            atgs = load_latest_atgs_snapshot(gameweek, season, data_dir=self.data_dir)
+            if not atgs.empty and verbose:
+                n_fx = int(atgs[['home_norm', 'away_norm']].drop_duplicates().shape[0])
+                print(f"  Loaded cached GW{gameweek} ATGS snapshot ({len(atgs)} lines across {n_fx} fixtures)")
+
+        if atgs.empty:
+            fixtures = self._get_gw_fixtures(gameweek, season, verbose=False) if gameweek is not None else None
+            atgs = fetch_live_atgs_odds(
+                fixtures=fixtures,
+                gameweek=gameweek,
+                season=season,
+                data_dir=self.data_dir,
+                api_key=api_key,
+                snapshot=snapshot,
+                regions=regions,
+                verbose=verbose,
+            )
+            if atgs.empty and gameweek is not None:
+                cached = load_latest_atgs_snapshot(gameweek, season, data_dir=self.data_dir)
+                if not cached.empty:
+                    atgs = cached
+                    if verbose:
+                        print(f"  Loaded cached GW{gameweek} ATGS snapshot ({len(atgs)} player lines)")
+
+        if atgs.empty:
+            self.last_atgs_odds = None
+            self._last_atgs_gameweek = None
+            return atgs
+
+        self.last_atgs_odds = atgs
+        self._last_atgs_gameweek = gameweek
+        return atgs
 
     def _load_historical_odds_for_eval(self) -> Optional[pd.DataFrame]:
         """Load cached local opening odds (never fetches network during holdout)."""
@@ -3262,7 +3357,9 @@ with open(r"{temp_result_path}", 'w') as f:
             'market_odds_weight': float(self.market_odds_weight),
             'market_attack_alpha': float(self.market_attack_alpha),
             'team_reconcile_gamma': float(self.team_reconcile_gamma),
+            'atgs_odds_weight': float(self.atgs_odds_weight),
             'market_odds_team_sides': int(getattr(self, '_last_market_odds_matched', 0)),
+            'atgs_players_blended': int(getattr(self, '_last_atgs_blended', 0)),
         }
         with open(run_dir / 'meta.json', 'w') as f:
             json.dump(meta, f, indent=2)

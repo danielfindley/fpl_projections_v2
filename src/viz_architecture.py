@@ -29,6 +29,7 @@ from .models.minutes import (
 )
 from .odds import (
     DEFAULT_ASSIST_PER_TEAM_GOAL,
+    DEFAULT_ATGS_WEIGHT,
     DEFAULT_GOAL_PER_TEAM_GOAL,
     DEFAULT_MARKET_WEIGHT,
     DEFAULT_PENALTY_MODEL,
@@ -46,14 +47,19 @@ MODEL_ARCH_SPECS: list[dict] = [
         "short": "Goals",
         "accent": "#f0883e",
         "accent_soft": "rgba(240,136,62,.14)",
-        "tagline": "3-Head Non-Penalty Neural Ensemble + 6-Param Causal Penalty Softmax",
-        "ensemble_formula": "np_goals/90 = 0.40 · e_goals + 0.40 · e_single + 0.20 · e_goals_rec   (+ separate causal penalty allocation)",
+        "tagline": f"3-Head Non-Penalty Neural Ensemble + 6-Param Penalty Softmax + {DEFAULT_ATGS_WEIGHT:.0%} UK ATGS Blend",
+        "ensemble_formula": (
+            f"goals = log-blend({1-DEFAULT_ATGS_WEIGHT:.0%} Neural [npG + Pen], {DEFAULT_ATGS_WEIGHT:.0%} Power-Devigged UK ATGS)"
+            "   ·   npG/90 = 0.40 e_goals + 0.40 e_single + 0.20 e_goals_rec"
+        ),
         "summary": (
             "Separates open-play scoring from penalties so penalty takers do not inflate open-play xG rates. "
             "Three diverse neural architectures blend long-term mean-pooled finishing (35 matches), "
             "multi-task shared representations (20 matches), and a fast 15-match recency GRU — each using a "
-            "strictly causal per-position log(team_gf / 1.36) fixture exposure offset fitted by within-player "
-            "conditional Poisson MLE (β_FWD ≈ 0.70, β_MID ≈ 0.69, β_DEF ≈ 0.48)."
+            "strictly causal per-position log(team_gf / 1.36) fixture exposure offset (β_FWD ≈ 0.70, β_MID ≈ 0.69, "
+            f"β_DEF ≈ 0.48). After causal penalty allocation and team reconciliation, live UK Anytime Goalscorer "
+            f"(ATGS) odds are power-devigged per club to 0.95·team_gf and log-blended at {DEFAULT_ATGS_WEIGHT:.0%} "
+            "while preserving each player's penalty BPS share."
         ),
         "static_box": {
             "title": "Static Features",
@@ -73,18 +79,19 @@ MODEL_ARCH_SPECS: list[dict] = [
             "title": "Rate & Fixture Offset",
             "formula": ["λ = exp(z + log(m/90)", "+ β_pos · log(GF / 1.36))"],
             "loss": ["Train: 0.25 npG + 0.75 conv·npxG", "Val: real non-penalty goals"],
-            "post": "+ 6-param causal penalty softmax",
+            "post": f"Pen softmax + {DEFAULT_ATGS_WEIGHT:.0%} UK ATGS blend",
         },
         "submodels": [
             {"name": "e_goals (0.40)", "arch": "2L 4H Transformer · Mean Pool", "seq": "35 app · 10 cal · 10 team/opp", "cfg": "5 seeds · PLE-8 · 99.9% clip · drop 0.30"},
             {"name": "e_single (0.40)", "arch": "2L 4H Multi-Task Transformer", "seq": "20 app · 10 cal · 10 team/opp", "cfg": "3 seeds · PLE-16 · 7 shared heads"},
             {"name": "e_goals_rec (0.20)", "arch": "1L GRU Recency Encoder", "seq": "15 app · 10 cal · 10 team/opp", "cfg": "5 seeds · PLE-8 · 99.9% clip · drop 0.30"},
             {"name": "Penalty Softmax", "arch": "Causal Team MLE + 6-Param Softmax", "seq": "On-pitch Bernoulli allocation", "cfg": f"a₀={DEFAULT_PENALTY_MODEL['a0']:.4f}, b₁={DEFAULT_PENALTY_MODEL['b1']:.2f}, is_def={DEFAULT_PENALTY_MODEL['w_taker'][4]:.2f}"},
+            {"name": f"UK ATGS Odds ({DEFAULT_ATGS_WEIGHT:.2f})", "arch": "Power-Devigged Live Goalscorer Blend", "seq": "UK books · sums to 0.95·team_gf", "cfg": "Log-blended post-reconcile · preserves pen BPS share"},
         ],
         "hyperparams": [
             ("d_model", "64"), ("Hidden MLP", "256 → 128"), ("Seeds", "5 + 3 + 5"),
             ("LR / WD", "3e-4 / 1e-3"), ("Dropout", "0.30 (0.15 multi)"), ("Upper Clip", "99.9% (keeps Haaland)"),
-            ("Fixture Offset", "β_pos · log(GF / 1.36)"), ("Penalty Model", "6-param softmax"),
+            ("Fixture Offset", "β_pos · log(GF / 1.36)"), ("UK ATGS Blend", f"{DEFAULT_ATGS_WEIGHT:.0%} power-devigged"),
         ],
         "feature_groups": [
             ("Non-Penalty Threat (Penalty-Stripped)", "NP_GOALS_STATIC strips all pen-contaminated total xG/goals columns.", [
@@ -138,7 +145,7 @@ MODEL_ARCH_SPECS: list[dict] = [
             "title": "Rate & Fixture Offset",
             "formula": ["λ = exp(z + log(m/90)", "+ β_pos · log(GF / 1.36))"],
             "loss": "Poisson Deviance (real assists)",
-            "post": "Reconciled to 0.78 · team_gf (γ=0.75)",
+            "post": f"Reconciled to {DEFAULT_ASSIST_PER_TEAM_GOAL:.2f} · team_gf (γ={DEFAULT_RECONCILE_GAMMA:.2f})",
         },
         "submodels": [
             {"name": "e_assists (0.50)", "arch": "2L 4H Transformer · Mean Pool", "seq": "25 app · 10 cal · 10 team/opp", "cfg": "5 seeds · PLE-8 · 99.9% clip · drop 0.30"},
@@ -703,10 +710,10 @@ def _build_pipeline_svg() -> str:
 </g>
 <g>
   <rect x="20" y="356" width="160" height="92" rx="7" fill="#1c2128" stroke="#7fdbca" stroke-opacity="0.65"/>
-  <text x="100" y="376" text-anchor="middle" fill="#e6edf3" font-size="11" font-weight="700">Pinnacle Live Odds</text>
-  <text x="100" y="392" text-anchor="middle" fill="#7fdbca" font-size="9.2" font-weight="600">The Odds API · 1X2 + O/U</text>
-  <text x="100" y="408" text-anchor="middle" fill="#8b949e" font-size="9.0">Dixon-Coles de-vig λ_H, λ_A</text>
-  <text x="100" y="423" text-anchor="middle" fill="#8b949e" font-size="8.8">Weight = {DEFAULT_MARKET_WEIGHT:.0%} live blend</text>
+  <text x="100" y="376" text-anchor="middle" fill="#e6edf3" font-size="10.6" font-weight="700">Pinnacle &amp; ATGS Odds</text>
+  <text x="100" y="392" text-anchor="middle" fill="#7fdbca" font-size="9.0" font-weight="600">Match 1X2/O2.5 + UK ATGS</text>
+  <text x="100" y="408" text-anchor="middle" fill="#8b949e" font-size="8.9">Dixon-Coles λ_H/A ({DEFAULT_MARKET_WEIGHT:.0%})</text>
+  <text x="100" y="423" text-anchor="middle" fill="#f0883e" font-size="8.8">Power-devig ATGS ({DEFAULT_ATGS_WEIGHT:.0%})</text>
 </g>
 
 <!-- COL 2: CLICKABLE NEURAL ENSEMBLES -->
@@ -776,10 +783,10 @@ def _build_pipeline_svg() -> str:
 </g>
 <g>
   <rect x="527" y="360" width="228" height="88" rx="7" fill="#1c2330" stroke="#58a6ff" stroke-width="1.4"/>
-  <text x="641" y="380" text-anchor="middle" fill="#e6edf3" font-size="11" font-weight="700">Team G/A Reconciliation</text>
-  <text x="641" y="397" text-anchor="middle" fill="#58a6ff" font-size="9.3" font-weight="600">γ = {DEFAULT_RECONCILE_GAMMA:.2f} · clamp [0.65×, 1.50×]</text>
-  <text x="641" y="413" text-anchor="middle" fill="#c9d1d9" font-size="8.9">Open-play G → {DEFAULT_GOAL_PER_TEAM_GOAL:.2f}·(GF − pen_G)</text>
-  <text x="641" y="429" text-anchor="middle" fill="#c9d1d9" font-size="8.9">Assists → {DEFAULT_ASSIST_PER_TEAM_GOAL:.2f}·GF · then + pen_G</text>
+  <text x="641" y="380" text-anchor="middle" fill="#e6edf3" font-size="10.8" font-weight="700">Team G/A Reconciliation &amp; ATGS</text>
+  <text x="641" y="397" text-anchor="middle" fill="#58a6ff" font-size="9.0" font-weight="600">γ={DEFAULT_RECONCILE_GAMMA:.2f} · UK ATGS {DEFAULT_ATGS_WEIGHT:.0%} log-blend</text>
+  <text x="641" y="413" text-anchor="middle" fill="#c9d1d9" font-size="8.8">Open-play G → {DEFAULT_GOAL_PER_TEAM_GOAL:.2f}·(GF − pen_G)</text>
+  <text x="641" y="429" text-anchor="middle" fill="#c9d1d9" font-size="8.8">Assists → {DEFAULT_ASSIST_PER_TEAM_GOAL:.2f}·GF · preserves pen BPS</text>
 </g>
 
 <!-- COL 4: CORRELATED 20,000-TRIAL MONTE CARLO SIMULATOR -->
@@ -973,8 +980,8 @@ def build_architecture_html(n_sims_label: str = "20,000") -> str:
         <p><strong>TeamNet (35%)</strong> blends with de-vigged Dixon-Coles <strong>Pinnacle odds (65%)</strong> to produce team goals conceded and expected goals scored (<code>pred_team_goals</code>). Both the Goals and Assists neural nets incorporate a causal per-position multiplicative fixture offset <code>&beta;[pos]&middot;log(GF / 1.36)</code> so attackers in juicy fixtures scale honestly instead of shrinking toward league average.</p>
       </div>
       <div class="arch-mech-card">
-        <div class="arch-mech-title" style="color:#f0883e">Penalties &amp; Team G/A Reconciliation</div>
-        <p>Expected team penalties (<code>a₀&middot;GF^b₁</code>) are allocated across outfielders by a 6-parameter on-pitch Bernoulli softmax (suppressing defenders). Open-play goal and assist sums are reconciled toward <code>{DEFAULT_GOAL_PER_TEAM_GOAL:.2f}&middot;(GF &minus; pen_G)</code> and <code>{DEFAULT_ASSIST_PER_TEAM_GOAL:.2f}&middot;GF</code> at <code>&gamma; = {DEFAULT_RECONCILE_GAMMA:.2f}</code> (clamped 0.65&times;&ndash;1.50&times;) before adding penalties back.</p>
+        <div class="arch-mech-title" style="color:#f0883e">Penalties, Reconciliation &amp; UK ATGS</div>
+        <p>Expected team penalties (<code>a₀&middot;GF^b₁</code>) are allocated across outfielders by a 6-parameter on-pitch Bernoulli softmax (suppressing defenders). Open-play goals and assists reconcile toward <code>{DEFAULT_GOAL_PER_TEAM_GOAL:.2f}&middot;(GF &minus; pen_G)</code> and <code>{DEFAULT_ASSIST_PER_TEAM_GOAL:.2f}&middot;GF</code> at <code>&gamma; = {DEFAULT_RECONCILE_GAMMA:.2f}</code> before adding penalties back. Live UK Anytime Goalscorer odds are then power-devigged per club to <code>{DEFAULT_GOAL_PER_TEAM_GOAL:.2f}&middot;GF</code> and log-blended at <code>{DEFAULT_ATGS_WEIGHT:.0%}</code>, preserving each player&rsquo;s penalty BPS share.</p>
       </div>
       <div class="arch-mech-card">
         <div class="arch-mech-title" style="color:#3fb950">RotoWire Lineups &amp; Minutes States</div>
