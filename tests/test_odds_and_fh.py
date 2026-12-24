@@ -998,7 +998,7 @@ def test_atgs_parse_attach_power_devig_and_pen_bps_preservation():
         parse_atgs_event_payload,
     )
 
-    assert np.isclose(DEFAULT_ATGS_WEIGHT, 0.25)
+    assert np.isclose(DEFAULT_ATGS_WEIGHT, 0.35)
 
     payload = {
         "home_team": "Coventry City",

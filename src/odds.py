@@ -109,11 +109,11 @@ DEFAULT_ASSIST_PER_TEAM_GOAL = 0.85  # ~0.89 FPL assists per non-OG team goal
 DEFAULT_GOAL_SHARE_TAU = 1.0
 # Live player-level UK Anytime Goalscorer (ATGS) log-space blend weight.
 # Power-devigged per club so the 10 outfield starters sum to 0.95 * pred_team_goals
-# (anchored by match odds) without double-counting. Conservative 0.25 weight captures
-# sharp bookmaker role/focal-point pricing (e.g. Haaland/Joao Pedro/Isak) while
-# keeping 75% weight on the proven neural model given ~1.40x retail UK book vig;
+# (anchored by match odds) without double-counting. 0.35 weight captures sharp
+# bookmaker role/focal-point pricing (e.g. Haaland/Joao Pedro/Isak) while keeping
+# 65% weight on the proven neural model given ~1.40x retail UK book vig;
 # weekly snapshots archive data/odds/atgs_*.csv for future out-of-sample tuning.
-DEFAULT_ATGS_WEIGHT = 0.25
+DEFAULT_ATGS_WEIGHT = 0.35
 
 
 def normalize_odds_team(name) -> str:
