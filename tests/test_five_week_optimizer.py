@@ -120,6 +120,8 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="paneForecast"' in text
     assert 'id="paneMyTeam"' in text
     assert 'id="btnOptimize"' in text
+    assert 'id="btnApplyPlan"' not in text
+    assert 'id="btnCancelAll"' in text
     assert 'id="maxTransfersStepper"' in text
     assert 'id="inspectorTabs"' in text
     assert 'id="itabTop"' in text
@@ -142,7 +144,7 @@ new vm.Script(fullScript);
 
 const s0 = fullScript.indexOf('const FORMATIONS =');
 const s1 = fullScript.indexOf('// === My Team & 1-5 Week Optimizer UI Controller ===');
-const solverCode = fullScript.slice(s0, s1) + '\nmodule.exports = { buildPlayerPool, evalWeek, evalWeekFast, optimizeWildcard, optimizeTransferPlan, evaluateHoldPlan, squadCost };';
+const solverCode = fullScript.slice(s0, s1) + '\nmodule.exports = { buildPlayerPool, evalWeek, evalWeekFast, optimizeWildcard, optimizeTransferPlan, evaluateHoldPlan, evaluateTransferLedger, squadCost };';
 const mod = { exports: {} };
 new vm.Script(solverCode).runInNewContext({ module: mod, exports: mod.exports, console, performance });
 const S = mod.exports;
@@ -233,7 +235,26 @@ for (const wk of capped.weeks) {
   checkSquad(wk.squad, null);
   if (wk.bankAfter < 0) throw new Error('Negative bank on capped plan');
 }
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers }));
+
+// 5. Interactive transfer ledger: chain collapse, reverse cancel, multi-week carry-forward, downstream cleanup
+const gwi5 = [0, 1, 2, 3, 4];
+// Same-GW chain: 35 -> 32 then 32 -> 33 should collapse into 1 move (35 -> 33)
+const chain = S.evaluateTransferLedger(pool, initSq, 100, 1, gwi5, [[{ outId: 35, inId: 32 }, { outId: 32, inId: 33 }], [], [], [], []], true);
+if (chain.totalTransfers !== 1 || chain.weeks[0].moves[0].outId !== 35 || chain.weeks[0].moves[0].inId !== 33) {
+  throw new Error('Same-GW chain collapse failed: ' + JSON.stringify(chain.weeks[0].moves));
+}
+if (!chain.weeks.every(w => w.squad.includes(33) && !w.squad.includes(35))) {
+  throw new Error('Transfer did not carry forward across all 5 GWs');
+}
+// Reverse cancel in same GW: 35 -> 32 then 32 -> 35 should cancel to 0 moves
+const rev = S.evaluateTransferLedger(pool, initSq, 100, 1, gwi5, [[{ outId: 35, inId: 32 }, { outId: 32, inId: 35 }], [], [], [], []], true);
+if (rev.totalTransfers !== 0) throw new Error('Same-GW reverse cancel failed: ' + rev.totalTransfers);
+// Downstream cleanup: GW2 tries to sell 32 without GW1 bringing 32 in -> dropped safely
+const dep = S.evaluateTransferLedger(pool, initSq, 100, 1, gwi5, [[], [{ outId: 32, inId: 33 }], [], [], []], true);
+if (dep.totalTransfers !== 0 || dep.droppedDownstream !== 1) {
+  throw new Error('Downstream invalid move cleanup failed: ' + JSON.stringify({ t: dep.totalTransfers, d: dep.droppedDownstream }));
+}
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],
