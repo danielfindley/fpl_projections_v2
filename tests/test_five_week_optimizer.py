@@ -125,6 +125,9 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="maxTransfersStepper"' in text
     assert 'id="inspectorTabs"' in text
     assert 'id="itabTop"' in text
+    assert 'id="topSortPriceBtn"' in text
+    assert 'id="btnAffordable"' in text
+    assert 'id="slotBanner"' in text
     assert '[hidden]{display:none!important}' in text
     assert not re.findall(r"__[A-Z0-9_]+__", text)
 
@@ -254,6 +257,24 @@ const dep = S.evaluateTransferLedger(pool, initSq, 100, 1, gwi5, [[], [{ outId: 
 if (dep.totalTransfers !== 0 || dep.droppedDownstream !== 1) {
   throw new Error('Downstream invalid move cleanup failed: ' + JSON.stringify({ t: dep.totalTransfers, d: dep.droppedDownstream }));
 }
+
+// 6. Remove-first open slots + multi-transfer budget pooling in any order + partial-squad evalWeek safety
+// Start with £0.0m bank: remove pricey FWD #36 (£10.5m) + cheap MID #19 (£5.5m) -> £16.0m freed.
+// First fill MID slot with pricey MID #24 (£10.5m) while FWD #36 is still pending open!
+const midStep = S.evaluateTransferLedger(pool, initSq, 0, 2, gwi5, [[{ outId: 19, inId: 24 }], [], [], [], []], true, 4, [[36], [], [], [], []]);
+if (midStep.totalTransfers !== 1 || midStep.totalOpen !== 1 || midStep.weeks[0].squad.length !== 14) {
+  throw new Error('Pending open slot + budget pooling failed: ' + JSON.stringify({ t: midStep.totalTransfers, o: midStep.totalOpen, len: midStep.weeks[0].squad.length }));
+}
+if (midStep.weeks[0].bankAfter !== 55) throw new Error('Expected £5.5m (55 tenths) ITB after freeing #36 and upgrading #19->#24, got ' + midStep.weeks[0].bankAfter);
+// Now fill the open FWD slot with cheap FWD #31? (#31 is in squad, use #32 which is £6.5m? wait bank is 55 so pick cheapest FWD or test batch!)
+// Actually with bank=0, #36 is price_t=105, #19 is 55, #24 is 105 -> bankAfter=55; FWD #31 is already in squad, so check #32 (65) with bank=10:
+const fullBatch = S.evaluateTransferLedger(pool, initSq, 10, 2, gwi5, [[{ outId: 19, inId: 24 }, { outId: 36, inId: 32 }], [], [], [], []], true);
+if (fullBatch.totalTransfers !== 2 || fullBatch.weeks[0].bankAfter !== 0) {
+  throw new Error('Batch paired transfer failed: ' + JSON.stringify({ t: fullBatch.totalTransfers, b: fullBatch.weeks[0].bankAfter }));
+}
+// Partial squad with 0 GKs and 2 DEFs must still evaluate cleanly without throwing
+const partialEv = S.evalWeek([7, 8, 19, 20, 21, 22, 23, 31, 35, 36], 0, pool, true);
+if (!partialEv || !Number.isFinite(partialEv.eff)) throw new Error('Partial evalWeek failed');
 console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff }));
 """
     res = subprocess.run(

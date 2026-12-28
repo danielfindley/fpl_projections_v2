@@ -1,9 +1,14 @@
 """Interactive 'My Team & 1-5 Week Planner' tab assets for five-week.html.
 
 Provides calm editorial CSS, HTML markup, and a self-contained client-side
-JavaScript FPL multi-week transfer workbench with drag-and-drop swaps,
-per-GW transfer cancellation, live weekly & total gain tracking, and
-beam-search transfer / wildcard optimization.
+JavaScript FPL multi-week transfer workbench with:
+- True remove-first empty slots (+ Add <POS>) supporting multi-transfer budget
+  pooling in any order
+- Drag-and-drop swaps between Pitch/Bench and the full 691-player browser
+  (including 0-xPts / bench-fodder players)
+- Sortable player browser (GW xPts, Horizon xPts, Price asc/desc, Value Pts/£m)
+- Per-GW transfer cancel, live weekly & total gain vs hold, and beam-search
+  1-5 GW transfer / wildcard optimization.
 """
 from __future__ import annotations
 
@@ -153,7 +158,7 @@ OPTIMIZER_CSS = r'''
   background:var(--well);border:1px solid var(--border);
 }
 
-/* === Calm Summary Strip (Hold) & 3-Card Hero Strip (Active Transfers / Optimized) === */
+/* === Calm Summary Strip & 3-Card Hero Strip === */
 .hold-strip{
   display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px 24px;
   padding:16px 24px;margin-bottom:22px;border-radius:14px;
@@ -219,9 +224,11 @@ OPTIMIZER_CSS = r'''
   border:1px solid var(--border);margin-top:5px;line-height:1.35;
   display:flex;align-items:center;gap:5px;
 }
+.gw-move.pending{border-style:dashed;border-color:var(--gold);background:var(--gold-bg)}
 .gw-move-txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gw-move .out{color:var(--rose);font-weight:600}
 .gw-move .in{color:var(--accent);font-weight:700}
+.gw-move .open-lbl{color:var(--gold);font-weight:700}
 .gw-move .tag{padding:2px 5px;border-radius:4px;font:700 9.5px/1 var(--font-mono);flex-shrink:0}
 .gw-move .tag.ft{background:var(--accent-soft);color:var(--accent)}
 .gw-move .tag.hit{background:var(--rose-soft);color:var(--rose)}
@@ -233,8 +240,8 @@ OPTIMIZER_CSS = r'''
 .gw-move-x:hover{background:var(--rose-soft);color:var(--rose)}
 .gw-roll{font-size:12px;color:var(--ink-3);margin-top:4px}
 
-/* === Studio Workspace: Drag-and-Drop Pitch (Left) + Dual-Tab Inspector (Right) === */
-.pitch-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.95fr);gap:24px;align-items:start}
+/* === Studio Workspace: Pitch (Left) + All-Players / Squad Inspector (Right) === */
+.pitch-layout{display:grid;grid-template-columns:minmax(0,1.10fr) minmax(0,1.02fr);gap:24px;align-items:start}
 .pitch-box,.squad-panel{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);
   padding:24px 26px;box-shadow:var(--shadow-card);
@@ -246,7 +253,7 @@ OPTIMIZER_CSS = r'''
 .pitch-meta .pm-gain{color:var(--accent);font-weight:700;font-family:var(--font-mono)}
 .pitch-meta .pm-loss{color:var(--rose);font-weight:700;font-family:var(--font-mono)}
 
-/* Stadium Pitch + Drag/Drop Visual Affordances */
+/* Stadium Pitch + Empty Open-Slot Cards */
 .fh-pitch{
   position:relative;border-radius:14px;padding:24px 12px 26px;
   background:
@@ -274,14 +281,36 @@ OPTIMIZER_CSS = r'''
 .fh-p.forced-sell{box-shadow:inset 0 0 0 2px #fb7185;background:rgba(251,113,133,.24)}
 .fh-p.new-in{box-shadow:inset 0 0 0 2px #86efac;background:rgba(134,239,172,.22)}
 
-/* Hover action button on Pitch/Bench cards (Remove/Swap or Cancel transfer) */
+/* Empty Removed Slot Card (+ Add <POS>) */
+.fh-p.empty-slot{
+  border:2px dashed rgba(255,255,255,.65);
+  background:rgba(15,23,20,.26);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  min-height:94px;gap:4px;
+}
+.fh-p.empty-slot:hover{border-color:#fff;background:rgba(255,255,255,.18)}
+.fh-p.empty-slot.focused{
+  border-color:#fde047;background:rgba(253,224,71,.22);
+  box-shadow:0 0 0 3px rgba(253,224,71,.35);
+}
+.fh-bench .fh-p.empty-slot{
+  border-color:var(--border-strong);background:var(--surface);color:var(--ink);
+}
+.fh-bench .fh-p.empty-slot .empty-plus{color:var(--accent)}
+.fh-bench .fh-p.empty-slot .empty-lbl{color:var(--ink)}
+.fh-bench .fh-p.empty-slot .empty-sub{color:var(--ink-2)}
+.empty-plus{font:700 22px/1 var(--font-mono);color:#fff}
+.empty-lbl{font:800 11px/1.1 var(--font-sans);color:#fff;letter-spacing:.03em}
+.empty-sub{font:600 9.5px/1.2 var(--font-sans);color:rgba(255,255,255,.8);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
+
+/* Hover action buttons on Pitch/Bench cards */
 .fh-x{
   position:absolute;right:2px;top:2px;z-index:3;width:20px;height:20px;border-radius:999px;
   border:0;background:rgba(20,26,22,.82);color:#fff;font:700 12px/1 var(--font-sans);
   display:grid;place-items:center;cursor:pointer;opacity:0;transition:opacity .14s,background .14s;
   box-shadow:0 2px 6px rgba(0,0,0,.35);
 }
-.fh-p:hover .fh-x{opacity:1}
+.fh-p:hover .fh-x,.fh-p.empty-slot .fh-x{opacity:1}
 .fh-x:hover{background:#e11d48}
 .fh-x.undo{left:2px;right:auto;background:#0f6e43;font-size:11px}
 .fh-x.undo:hover{background:#e11d48}
@@ -348,26 +377,39 @@ OPTIMIZER_CSS = r'''
 }
 .fh-bench .fh-p{width:auto;max-width:none}
 
-/* === Clean 4-Column Right Inspector === */
+/* === Right Inspector: My Squad / All Players (691) === */
 .inspector-head{
   display:flex;justify-content:space-between;align-items:center;gap:12px;
-  margin-bottom:16px;flex-wrap:wrap;
+  margin-bottom:14px;flex-wrap:wrap;
 }
 .inspector-tabs{
   display:inline-flex;padding:3px;border-radius:10px;background:var(--well);
   border:1px solid var(--border);gap:2px;
 }
 .inspector-tab{
-  border:0;background:transparent;color:var(--ink-2);padding:9px 16px;
+  border:0;background:transparent;color:var(--ink-2);padding:9px 15px;
   border-radius:7px;font:700 13px/1 var(--font-sans);cursor:pointer;
   transition:all .14s ease;white-space:nowrap;
 }
 .inspector-tab:hover{color:var(--ink)}
 .inspector-tab.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
 
-.top-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+/* Active Open-Slot Focus Banner */
+.slot-banner{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;
+  padding:9px 13px;border-radius:10px;margin-bottom:12px;
+  background:var(--accent-soft);border:1px solid var(--accent-line);
+  font-size:12.5px;color:var(--accent);font-weight:600;
+}
+.slot-banner button{
+  border:0;background:transparent;color:var(--accent);font:700 11.5px var(--font-sans);
+  cursor:pointer;text-decoration:underline;
+}
+
+.top-filters{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.top-filter-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .top-search{
-  flex:1 1 130px;height:34px;border-radius:8px;border:1px solid var(--border-strong);
+  flex:1 1 150px;height:34px;border-radius:8px;border:1px solid var(--border-strong);
   background:var(--surface);color:var(--ink);padding:0 11px;font:500 12.5px var(--font-sans);outline:0;
 }
 .top-search:focus{border-color:var(--accent)}
@@ -378,24 +420,36 @@ OPTIMIZER_CSS = r'''
 }
 .mini-seg button:hover{color:var(--ink)}
 .mini-seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
+.toggle-pill{
+  height:32px;padding:0 11px;border-radius:8px;border:1px solid var(--border-strong);
+  background:var(--surface);color:var(--ink-2);font:700 11px/1 var(--font-sans);
+  cursor:pointer;white-space:nowrap;transition:all .14s;
+}
+.toggle-pill:hover{color:var(--ink);border-color:var(--accent-line)}
+.toggle-pill.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent)}
 
 .squad-table-wrap{
-  overflow-y:auto;max-height:610px;border:1px solid var(--border);
+  overflow-y:auto;max-height:600px;border:1px solid var(--border);
   border-radius:12px;background:var(--surface);
 }
-.squad-tbl{width:100%;border-collapse:collapse;font-size:13px}
+.squad-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
 .squad-tbl th{
   position:sticky;top:0;z-index:2;background:var(--surface-2);color:var(--ink-3);
   font:700 10px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.08em;
-  padding:12px 12px;border-bottom:1px solid var(--border-strong);text-align:right;
+  padding:11px 10px;border-bottom:1px solid var(--border-strong);text-align:right;
+  white-space:nowrap;
 }
-.squad-tbl th:first-child{text-align:left;padding-left:14px}
+.squad-tbl th:first-child{text-align:left;padding-left:13px}
 .squad-tbl th.cur-gw{color:var(--accent)}
+.squad-tbl th button.th-sort{
+  all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:3px;
+}
+.squad-tbl th button.th-sort:hover{color:var(--ink)}
 .squad-tbl td{
-  padding:11px 12px;border-bottom:1px solid var(--border);text-align:right;
+  padding:10px 10px;border-bottom:1px solid var(--border);text-align:right;
   font-variant-numeric:tabular-nums;vertical-align:middle;
 }
-.squad-tbl td:first-child{text-align:left;padding-left:14px}
+.squad-tbl td:first-child{text-align:left;padding-left:13px}
 .squad-tbl tbody tr:last-child td{border-bottom:0}
 .squad-tbl tbody tr:hover td{background:var(--surface-hover)}
 .squad-tbl tbody tr[draggable="true"]{cursor:grab}
@@ -403,21 +457,23 @@ OPTIMIZER_CSS = r'''
 .squad-tbl tbody tr.drop-valid td{background:var(--accent-soft)}
 .squad-tbl tbody tr.drop-over td{background:rgba(15,110,67,.22);outline:1px solid var(--accent)}
 .squad-tbl tbody tr.drop-dim{opacity:.4}
-.squad-tbl .p-cell{display:flex;align-items:center;gap:9px}
+.squad-tbl tbody tr.open-row td{background:var(--gold-bg)}
+.squad-tbl .p-cell{display:flex;align-items:center;gap:8px}
 .drag-grip{color:var(--ink-3);font-size:13px;letter-spacing:-2px;user-select:none;opacity:.65}
 .squad-tbl tbody tr:hover .drag-grip{opacity:1;color:var(--accent)}
-.p-name-main{font-weight:700;color:var(--ink);font-size:13.5px;line-height:1.25}
-.p-name-sub{font-size:11.5px;color:var(--ink-3);margin-top:2px;font-family:var(--font-mono)}
+.p-name-main{font-weight:700;color:var(--ink);font-size:13px;line-height:1.25}
+.p-name-sub{font-size:11px;color:var(--ink-3);margin-top:1px;font-family:var(--font-mono)}
+.price-col{font-family:var(--font-mono);color:var(--ink-2);font-weight:600;font-size:12px}
 .pos-tag{
-  display:inline-grid;place-items:center;width:32px;height:21px;border-radius:5px;
-  font:700 10px/1 var(--font-mono);flex-shrink:0;
+  display:inline-grid;place-items:center;width:30px;height:20px;border-radius:5px;
+  font:700 9.5px/1 var(--font-mono);flex-shrink:0;
 }
 .pos-tag.GK{background:var(--pos-gk-bg);color:var(--pos-gk-ink)}
 .pos-tag.DEF{background:var(--pos-def-bg);color:var(--pos-def-ink)}
 .pos-tag.MID{background:var(--pos-mid-bg);color:var(--pos-mid-ink)}
 .pos-tag.FWD{background:var(--pos-fwd-bg);color:var(--pos-fwd-ink)}
 
-.act-btns{display:inline-flex;gap:5px;align-items:center;opacity:.6;transition:opacity .14s}
+.act-btns{display:inline-flex;gap:4px;align-items:center;opacity:.6;transition:opacity .14s}
 .squad-tbl tbody tr:hover .act-btns,.act-btns.has-active{opacity:1}
 .act-btn{
   border:1px solid var(--border-strong);background:var(--surface);color:var(--ink-2);
@@ -429,16 +485,21 @@ OPTIMIZER_CSS = r'''
 .act-btn.sell-on{background:var(--rose-soft);border-color:var(--rose);color:var(--rose)}
 .act-btn.apply-btn{
   background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);
-  padding:6px 11px;font-size:11.5px;
+  padding:5px 10px;font-size:11px;
 }
 .act-btn.apply-btn:hover{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.act-btn.apply-btn:disabled{opacity:.38;cursor:not-allowed;background:var(--well);border-color:var(--border);color:var(--ink-3)}
 .owned-pill{
-  display:inline-block;padding:4px 9px;border-radius:999px;
-  background:var(--well);color:var(--ink-2);font:700 10.5px/1 var(--font-sans);
+  display:inline-block;padding:4px 8px;border-radius:999px;
+  background:var(--well);color:var(--ink-2);font:700 10px/1 var(--font-sans);
 }
-.rank-num{font:600 11px/1 var(--font-mono);color:var(--ink-3);width:18px;display:inline-block;text-align:right}
+.show-more-btn{
+  width:100%;border:0;border-top:1px solid var(--border);background:var(--surface-2);
+  color:var(--accent);padding:11px;font:700 12px/1 var(--font-sans);cursor:pointer;
+}
+.show-more-btn:hover{background:var(--accent-soft)}
 
-/* === Swap & Add Dialog === */
+/* === Add/Swap Dialog === */
 #swapModal{width:min(540px,calc(100% - 28px))}
 .swap-search{
   width:100%;height:40px;border-radius:10px;border:1px solid var(--border-strong);
@@ -582,7 +643,7 @@ OPTIMIZER_HTML = r'''
 
     <div id="optEmpty" class="opt-empty">
       <h3>Load Your Squad to Start Planning</h3>
-      <p>Enter your numeric FPL Team ID above to pull your 15-man squad, bank, and free transfers &mdash; drag &amp; drop players across any week or hit <strong>Optimize</strong> to auto-plan 1&ndash;5 gameweeks.</p>
+      <p>Enter your numeric FPL Team ID above to pull your 15-man squad, bank, and free transfers &mdash; remove players to free budget, drag &amp; drop replacements from all 691 players, or hit <strong>Optimize</strong>.</p>
     </div>
 
     <div id="optWorkspace" hidden>
@@ -614,28 +675,38 @@ OPTIMIZER_HTML = r'''
           <div class="inspector-head">
             <div class="inspector-tabs" id="inspectorTabs" role="tablist">
               <button type="button" class="inspector-tab on" data-itab="squad" id="itabSquad">My Squad</button>
-              <button type="button" class="inspector-tab" data-itab="top" id="itabTop">Top GW</button>
+              <button type="button" class="inspector-tab" data-itab="top" id="itabTop">All Players</button>
             </div>
             <span class="team-meta" id="squadValueMeta"></span>
           </div>
 
+          <div class="slot-banner" id="slotBanner" hidden></div>
+
           <div class="top-filters" id="topFilters" hidden>
-            <div class="mini-seg" id="topPosSeg">
-              <button type="button" data-pos="" class="on">All</button>
-              <button type="button" data-pos="GK">GK</button>
-              <button type="button" data-pos="DEF">DEF</button>
-              <button type="button" data-pos="MID">MID</button>
-              <button type="button" data-pos="FWD">FWD</button>
+            <div class="top-filter-row">
+              <div class="mini-seg" id="topPosSeg">
+                <button type="button" data-pos="" class="on">All</button>
+                <button type="button" data-pos="GK">GK</button>
+                <button type="button" data-pos="DEF">DEF</button>
+                <button type="button" data-pos="MID">MID</button>
+                <button type="button" data-pos="FWD">FWD</button>
+              </div>
+              <button type="button" class="toggle-pill" id="btnAffordable">Affordable</button>
             </div>
-            <div class="mini-seg" id="topSortSeg">
-              <button type="button" data-sort="gw" class="on" id="topSortGwBtn">GW</button>
-              <button type="button" data-sort="horizon" id="topSortHorBtn">5W</button>
+            <div class="top-filter-row">
+              <input class="top-search" id="topSearch" type="search" placeholder="Search any player or club…">
+              <div class="mini-seg" id="topSortSeg">
+                <button type="button" data-sort="gw" class="on" id="topSortGwBtn">GW ↓</button>
+                <button type="button" data-sort="horizon" id="topSortHorBtn">5W</button>
+                <button type="button" data-sort="price" id="topSortPriceBtn">£</button>
+                <button type="button" data-sort="value" id="topSortValBtn">Pts/£</button>
+              </div>
             </div>
-            <input class="top-search" id="topSearch" type="search" placeholder="Search…">
           </div>
 
           <div class="squad-table-wrap">
             <table class="squad-tbl" id="squadTable"></table>
+            <button type="button" class="show-more-btn" id="btnShowAllPlayers" hidden></button>
           </div>
           <div class="opt-note" id="inspectorNote"></div>
         </div>
@@ -649,7 +720,7 @@ OPTIMIZER_HTML = r'''
     <button class="close" id="swapClose" aria-label="Close">×</button>
   </div>
   <div class="modal-body">
-    <input class="swap-search" id="swapSearch" type="search" placeholder="Search replacement by name or club…">
+    <input class="swap-search" id="swapSearch" type="search" placeholder="Search player or club…">
     <div class="swap-list" id="swapList"></div>
   </div>
 </dialog>
@@ -744,14 +815,16 @@ function buildPlayerPool(reportObj) {
   const priceByIdx = new Int16Array(nextSlot);
   const clubByIdx = new Uint8Array(nextSlot);
   const fplToIdx = new Map();
+  const minPriceByPos = { GK: 999, DEF: 999, MID: 999, FWD: 999 };
   for (const p of pool.values()) {
     fplToIdx.set(p.fpl_id, p.idx);
     posByIdx[p.idx] = p.pos_code;
     priceByIdx[p.idx] = p.price_t;
     clubByIdx[p.idx] = p.club_id;
+    if (p.price_t < minPriceByPos[p.position]) minPriceByPos[p.position] = p.price_t;
     for (let g = 0; g < nGws; g++) xptsByGw[g][p.idx] = p.xpts[g];
   }
-  pool._fast = { xptsByGw, posByIdx, priceByIdx, clubByIdx, fplToIdx, nClubs: nextClubId };
+  pool._fast = { xptsByGw, posByIdx, priceByIdx, clubByIdx, fplToIdx, nClubs: nextClubId, minPriceByPos };
   return { pool, fotmobToFpl, gws: gwsList };
 }
 
@@ -849,6 +922,7 @@ function evalHorizonFast(squadIdx, gwIndices, fast, useBench) {
   return s;
 }
 
+// Handles both full 15-man squads AND partial squads while players are temporarily removed
 function evalWeek(squadIds, gwIdx, pool, useBench = true) {
   const byPos = { GK: [], DEF: [], MID: [], FWD: [] };
   for (let i = 0; i < squadIds.length; i++) {
@@ -861,51 +935,64 @@ function evalWeek(squadIds, gwIdx, pool, useBench = true) {
   byPos.MID.sort(cmp);
   byPos.FWD.sort(cmp);
 
-  const gk1 = byPos.GK[0], gk2 = byPos.GK[1];
+  const gk1 = byPos.GK[0] || null;
+  const gk2 = byPos.GK[1] || null;
+
+  const scoreLineup = (xi, benchOut, formationLabel) => {
+    const sortedXi = [...xi].sort(cmp);
+    const cap = sortedXi[0] || null;
+    const vice = sortedXi[1] || cap;
+    let xiSum = 0;
+    for (let i = 0; i < xi.length; i++) xiSum += xi[i].xpts[gwIdx];
+    const capPts = cap ? cap.xpts[gwIdx] : 0;
+    const vicePts = vice && vice !== cap ? vice.xpts[gwIdx] : 0;
+    const xiCap = xiSum + capPts;
+    const b1 = benchOut[0] ? benchOut[0].xpts[gwIdx] : 0;
+    const b2 = benchOut[1] ? benchOut[1].xpts[gwIdx] : 0;
+    const b3 = benchOut[2] ? benchOut[2].xpts[gwIdx] : 0;
+    const g2 = gk2 ? gk2.xpts[gwIdx] : 0;
+    const benchAdd = AUTOSUB_W.vice * vicePts + AUTOSUB_W.gk2 * g2 + AUTOSUB_W.b1 * b1 + AUTOSUB_W.b2 * b2 + AUTOSUB_W.b3 * b3;
+    const eff = useBench ? (xiCap + benchAdd) : xiCap;
+    return {
+      eff,
+      xiCap,
+      benchAdd,
+      formation: formationLabel,
+      xi,
+      bench: [gk2, ...benchOut].filter(Boolean),
+      captain: cap,
+      vice,
+    };
+  };
+
   let best = null;
   for (let fi = 0; fi < FORMATIONS.length; fi++) {
     const [nD, nM, nF] = FORMATIONS[fi];
     if (byPos.DEF.length < nD || byPos.MID.length < nM || byPos.FWD.length < nF) continue;
-    const xi = [gk1];
+    const xi = [];
+    if (gk1) xi.push(gk1);
     for (let i = 0; i < nD; i++) xi.push(byPos.DEF[i]);
     for (let i = 0; i < nM; i++) xi.push(byPos.MID[i]);
     for (let i = 0; i < nF; i++) xi.push(byPos.FWD[i]);
-
-    let cap = xi[0], vice = xi[1];
-    if (vice.xpts[gwIdx] > cap.xpts[gwIdx]) { const tmp = cap; cap = vice; vice = tmp; }
-    let xiSum = cap.xpts[gwIdx] + vice.xpts[gwIdx];
-    for (let i = 2; i < xi.length; i++) {
-      const p = xi[i], v = p.xpts[gwIdx];
-      xiSum += v;
-      if (v > cap.xpts[gwIdx]) { vice = cap; cap = p; }
-      else if (v > vice.xpts[gwIdx]) { vice = p; }
-    }
     const benchOut = [];
     for (let i = nD; i < byPos.DEF.length; i++) benchOut.push(byPos.DEF[i]);
     for (let i = nM; i < byPos.MID.length; i++) benchOut.push(byPos.MID[i]);
     for (let i = nF; i < byPos.FWD.length; i++) benchOut.push(byPos.FWD[i]);
     benchOut.sort(cmp);
+    const cand = scoreLineup(xi, benchOut, `${nD}-${nM}-${nF}`);
+    if (!best || cand.eff > best.eff + 1e-9) best = cand;
+  }
 
-    const xiCap = xiSum + cap.xpts[gwIdx];
-    const b1 = benchOut[0] ? benchOut[0].xpts[gwIdx] : 0;
-    const b2 = benchOut[1] ? benchOut[1].xpts[gwIdx] : 0;
-    const b3 = benchOut[2] ? benchOut[2].xpts[gwIdx] : 0;
-    const g2 = gk2 ? gk2.xpts[gwIdx] : 0;
-    const benchAdd = AUTOSUB_W.vice * vice.xpts[gwIdx] + AUTOSUB_W.gk2 * g2 + AUTOSUB_W.b1 * b1 + AUTOSUB_W.b2 * b2 + AUTOSUB_W.b3 * b3;
-    const eff = useBench ? (xiCap + benchAdd) : xiCap;
-
-    if (!best || eff > best.eff + 1e-9) {
-      best = {
-        eff,
-        xiCap,
-        benchAdd,
-        formation: `${nD}-${nM}-${nF}`,
-        xi,
-        bench: [gk2, ...benchOut].filter(Boolean),
-        captain: cap,
-        vice,
-      };
-    }
+  // Graceful fallback if user temporarily removed players so no standard formation fits
+  if (!best) {
+    const outAll = [...byPos.DEF, ...byPos.MID, ...byPos.FWD].sort(cmp);
+    const xiOut = outAll.slice(0, 10);
+    const benchOut = outAll.slice(10);
+    const xi = gk1 ? [gk1, ...xiOut] : xiOut;
+    const nD = xiOut.filter(p => p.position === 'DEF').length;
+    const nM = xiOut.filter(p => p.position === 'MID').length;
+    const nF = xiOut.filter(p => p.position === 'FWD').length;
+    best = scoreLineup(xi, benchOut, `${nD}-${nM}-${nF}`);
   }
   return best;
 }
@@ -923,15 +1010,18 @@ function evalHorizon(squadIds, gwIndices, pool, useBench = true) {
 function clubCounts(squadIds, pool) {
   const m = new Map();
   for (let i = 0; i < squadIds.length; i++) {
-    const t = pool.get(squadIds[i]).team_short;
-    m.set(t, (m.get(t) || 0) + 1);
+    const p = pool.get(squadIds[i]);
+    if (p) m.set(p.team_short, (m.get(p.team_short) || 0) + 1);
   }
   return m;
 }
 
 function squadCost(squadIds, pool) {
   let s = 0;
-  for (let i = 0; i < squadIds.length; i++) s += pool.get(squadIds[i]).price_t;
+  for (let i = 0; i < squadIds.length; i++) {
+    const p = pool.get(squadIds[i]);
+    if (p) s += p.price_t;
+  }
   return s;
 }
 
@@ -939,11 +1029,8 @@ function canonicalKey(squadIds) {
   return [...squadIds].sort((a, b) => a - b).join(',');
 }
 
-// === Multi-Week Interactive Transfer Ledger ===
-// Replays a week-by-week array of moves [[{outId, inId}, ...], ...], collapsing
-// same-GW chains (A->B + B->C => A->C, A->B + B->A => cancelled), dropping any
-// downstream moves invalidated by an earlier cancellation, and scoring each week.
-function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndices, movesByStep, useBench = true, hitCost = 4) {
+// === Multi-Week Interactive Transfer Ledger (with Remove-First Open Slots & Batch Budget Pooling) ===
+function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndices, movesByStep, useBench = true, hitCost = 4, pendingOutByStep = null) {
   let curSq = [...initSquad];
   let curBank = initBankTenths;
   let curFt = initFt;
@@ -951,13 +1038,15 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
   let totalHits = 0;
   let droppedDownstream = 0;
   const cleanMovesByStep = [];
+  const cleanPendingByStep = [];
   const weeks = [];
 
   for (let s = 0; s < gwIndices.length; s++) {
     const gi = gwIndices[s];
     const raw = (movesByStep && movesByStep[s]) ? movesByStep[s] : [];
+    const rawPending = (pendingOutByStep && pendingOutByStep[s]) ? pendingOutByStep[s] : [];
 
-    // Collapse same-GW chains cleanly (A->B then B->C => A->C; A->B then B->A => cancel)
+    // Collapse same-GW chains (A->B then B->C => A->C; A->B then B->A => cancel)
     const collapsed = [];
     for (const mv of raw) {
       if (!mv || mv.outId === mv.inId) continue;
@@ -973,67 +1062,118 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
       }
     }
 
-    // Validate and apply each move in this GW
-    const applied = [];
-    const stepSq = [...curSq];
-    let stepBank = curBank;
-    for (const mv of collapsed) {
-      const idx = stepSq.indexOf(mv.outId);
-      if (idx < 0 || stepSq.includes(mv.inId)) { droppedDownstream++; continue; }
-      const outP = pool.get(mv.outId);
-      const inP = pool.get(mv.inId);
-      if (!outP || !inP || outP.position !== inP.position) { droppedDownstream++; continue; }
-      const nb = stepBank + outP.price_t - inP.price_t;
-      if (nb < 0) { droppedDownstream++; continue; }
-      const cc = clubCounts(stepSq, pool);
-      if (inP.team_short !== outP.team_short && (cc.get(inP.team_short) || 0) >= 3) {
-        droppedDownstream++;
-        continue;
+    // Try applying the whole GW batch together first so paired moves work in any order
+    // (e.g., bringing in Palmer before finishing selling Haaland in the same GW!)
+    const tryBatch = (list, pendList) => {
+      const sq = [...curSq];
+      let bank = curBank;
+      for (const mv of list) {
+        const idx = sq.indexOf(mv.outId);
+        if (idx < 0 || sq.includes(mv.inId)) return null;
+        const outP = pool.get(mv.outId), inP = pool.get(mv.inId);
+        if (!outP || !inP || outP.position !== inP.position) return null;
+        sq[idx] = mv.inId;
+        bank += outP.price_t - inP.price_t;
       }
-      stepSq[idx] = mv.inId;
-      stepBank = nb;
-      applied.push({ outId: mv.outId, inId: mv.inId });
+      // Also account for open pending removals in this GW
+      const validPend = [];
+      for (const pid of pendList) {
+        const idx = sq.indexOf(pid);
+        if (idx >= 0) {
+          const p = pool.get(pid);
+          sq.splice(idx, 1);
+          bank += p.price_t;
+          validPend.push(pid);
+        }
+      }
+      if (bank < 0) return null;
+      const cc = clubCounts(sq, pool);
+      for (const c of cc.values()) if (c > 3) return null;
+      return { sq, bank, applied: list.map(m => ({ ...m })), validPend };
+    };
+
+    let res = tryBatch(collapsed, rawPending);
+    if (!res) {
+      // Fallback: apply individually if an earlier-GW cancel invalidated a specific move
+      const sq = [...curSq];
+      let bank = curBank;
+      const applied = [];
+      for (const mv of collapsed) {
+        const idx = sq.indexOf(mv.outId);
+        if (idx < 0 || sq.includes(mv.inId)) { droppedDownstream++; continue; }
+        const outP = pool.get(mv.outId), inP = pool.get(mv.inId);
+        if (!outP || !inP || outP.position !== inP.position) { droppedDownstream++; continue; }
+        const nb = bank + outP.price_t - inP.price_t;
+        if (nb < 0) { droppedDownstream++; continue; }
+        const cc = clubCounts(sq, pool);
+        if (inP.team_short !== outP.team_short && (cc.get(inP.team_short) || 0) >= 3) { droppedDownstream++; continue; }
+        sq[idx] = mv.inId;
+        bank = nb;
+        applied.push({ outId: mv.outId, inId: mv.inId });
+      }
+      const validPend = [];
+      for (const pid of rawPending) {
+        const idx = sq.indexOf(pid);
+        if (idx >= 0) {
+          const p = pool.get(pid);
+          sq.splice(idx, 1);
+          bank += p.price_t;
+          validPend.push(pid);
+        }
+      }
+      res = { sq, bank, applied, validPend };
     }
 
-    const k = applied.length;
+    const k = res.applied.length;
     const hits = Math.max(0, k - curFt);
     const hitPen = hits * hitCost;
     const ftBefore = curFt;
     const ftAfter = Math.min(5, Math.max(0, curFt - k) + 1);
-    const ev = evalWeek(stepSq, gi, pool, useBench);
+    const ev = evalWeek(res.sq, gi, pool, useBench);
 
-    cleanMovesByStep.push(applied);
+    const openSlots = res.validPend.map(outId => {
+      const p = pool.get(outId);
+      return { outId, position: p.position, price_t: p.price_t, web_name: p.web_name };
+    });
+
+    cleanMovesByStep.push(res.applied);
+    cleanPendingByStep.push(res.validPend);
     weeks.push({
       gwIdx: gi,
-      squad: [...stepSq],
-      moves: applied,
+      squad: [...res.sq],
+      openSlots,
+      moves: res.applied,
       hits,
       hitPenalty: hitPen,
       ftBefore,
       ftAfter,
-      bankAfter: stepBank,
+      bankAfter: res.bank,
       eval: ev,
       netEff: ev.eff - hitPen,
       netXiCap: ev.xiCap - hitPen,
     });
 
-    curSq = stepSq;
-    curBank = stepBank;
+    // Note: if step had pending open slots, keep those slots removed downstream until filled
+    curSq = res.sq;
+    curBank = res.bank;
     curFt = ftAfter;
     totalTransfers += k;
     totalHits += hits;
   }
 
+  const totalOpen = cleanPendingByStep.reduce((s, a) => s + a.length, 0);
   return {
-    mode: totalTransfers > 0 ? 'transfers' : 'hold',
+    mode: (totalTransfers > 0 || totalOpen > 0) ? 'transfers' : 'hold',
     squad: curSq,
     bankEnd: curBank,
     totalEff: weeks.reduce((s, w) => s + w.netEff, 0),
     totalXiCap: weeks.reduce((s, w) => s + w.netXiCap, 0),
     totalTransfers,
     totalHits,
+    totalOpen,
     weeks,
     cleanMovesByStep,
+    cleanPendingByStep,
     droppedDownstream,
   };
 }
@@ -1327,6 +1467,7 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
     return {
       gwIdx: gi,
       squad: [...bestRes.squad],
+      openSlots: [],
       moves: [],
       hits: 0,
       hitPenalty: 0,
@@ -1347,6 +1488,7 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
     totalXiCap: weeks.reduce((s, w) => s + w.netXiCap, 0),
     totalTransfers: 0,
     totalHits: 0,
+    totalOpen: 0,
     weeks,
   };
 }
@@ -1471,6 +1613,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
             {
               gwIdx: gi,
               squad: newSq,
+              openSlots: [],
               moves,
               hits,
               hitPenalty: hitPen,
@@ -1677,6 +1820,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     totalXiCap: best.accNetXiCap,
     totalTransfers: best.transfersUsed,
     totalHits: best.hitsUsed,
+    totalOpen: 0,
     weeks: best.history,
   };
 }
@@ -1701,29 +1845,32 @@ OPTIMIZER_UI_JS = r'''
     horizon: Math.min(5, GW_LIST.length),
     mode: 'transfers',         // 'transfers' | 'wildcard'
     useBench: true,
-    mtIdx: 0,                  // index into MT_STEPS (0 = Any)
-    maxHits: 3,                // 0 = No Hits, 3 = Allow -4
+    mtIdx: 0,
+    maxHits: 3,
     ft: 1,
     drawerOpen: false,
     teamMeta: null,
-    baseSquad: null,           // Array of 15 fpl_ids (your real loaded squad)
+    baseSquad: null,
     bankTenths: 0,
     budgetTenths: 1000,
     locked: new Set(),
     forceSell: new Set(),
-    // Multi-week editable transfer ledger: planMoves[step] = [{outId, inId}, ...]
+    // Multi-week editable ledger + open removed slots per step
     planMoves: Array.from({ length: GW_LIST.length }, () => []),
-    plans: {},                 // { custom, best, noHit, hold }
+    pendingOut: Array.from({ length: GW_LIST.length }, () => []),
+    focusedOpenOutId: null,    // when user clicks an empty '+ Add POS' slot on pitch
+    plans: {},
     activePlanKey: 'custom',
     selectedStep: 0,
     inspectorTab: 'squad',     // 'squad' | 'top'
     topPos: '',
-    topSort: 'gw',             // 'gw' | 'horizon'
+    topSort: 'gw',             // 'gw' | 'horizon' | 'price' | 'value'
+    topSortDir: 'desc',        // 'desc' | 'asc'
+    topOnlyAffordable: false,
+    topShowAll: false,
     topQuery: '',
-    modalMode: 'replaceOut',   // 'replaceOut' (replace outId in selectedStep) | 'bringIn' (add inId in selectedStep)
-    modalOutId: null,
     modalInId: null,
-    dragPayload: null,         // { type: 'top', fid } | { type: 'squad', fid }
+    dragPayload: null,
   };
 
   function maxTotalTransfers() { return MT_STEPS[state.mtIdx]; }
@@ -1827,9 +1974,16 @@ OPTIMIZER_UI_JS = r'''
     if (!state.baseSquad) return;
     const gwi = activeGwIndices();
     const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench);
-    const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench);
-    // Sync sanitized moves back to ledger for active steps
-    for (let s = 0; s < gwi.length; s++) state.planMoves[s] = custom.cleanMovesByStep[s] || [];
+    const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut);
+    for (let s = 0; s < gwi.length; s++) {
+      state.planMoves[s] = custom.cleanMovesByStep[s] || [];
+      state.pendingOut[s] = custom.cleanPendingByStep[s] || [];
+    }
+    // Clear focus if that open slot was filled/removed
+    const curOpen = custom.weeks[state.selectedStep]?.openSlots || [];
+    if (state.focusedOpenOutId != null && !curOpen.some(o => o.outId === state.focusedOpenOutId)) {
+      state.focusedOpenOutId = null;
+    }
     state.plans.hold = hold;
     state.plans.custom = custom;
     if (!keepActive || !state.plans[state.activePlanKey]) state.activePlanKey = 'custom';
@@ -1840,6 +1994,8 @@ OPTIMIZER_UI_JS = r'''
 
   function seedMovesFromPlan(planObj) {
     state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
+    state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
+    state.focusedOpenOutId = null;
     if (planObj && planObj.weeks) {
       for (let s = 0; s < planObj.weeks.length; s++) {
         state.planMoves[s] = (planObj.weeks[s].moves || []).map(m => ({ outId: m.outId, inId: m.inId }));
@@ -1847,6 +2003,39 @@ OPTIMIZER_UI_JS = r'''
     }
   }
 
+  function ensureEditableLedger() {
+    if (state.activePlanKey !== 'custom') {
+      const src = state.plans[state.activePlanKey];
+      if (src && src.mode !== 'wildcard') seedMovesFromPlan(src);
+      state.activePlanKey = 'custom';
+    }
+  }
+
+  // Max price affordable for filling a specific open slot (reserving min price for any OTHER open slots)
+  function maxAffordableForOpenSlot(wk, targetOutId) {
+    const minP = pool._fast.minPriceByPos;
+    let reserve = 0;
+    for (const os of (wk.openSlots || [])) {
+      if (os.outId !== targetOutId) reserve += (minP[os.position] || 40);
+    }
+    return Math.max(0, wk.bankAfter - reserve);
+  }
+
+  // Check adding `inId` into an already-removed open slot `outId`
+  function checkFillOpenSlot(wk, outId, inId) {
+    const inP = pool.get(inId);
+    const slot = (wk.openSlots || []).find(o => o.outId === outId);
+    if (!inP || !slot) return { ok: false, reason: 'No open slot' };
+    if (inP.position !== slot.position) return { ok: false, reason: `${inP.position} ≠ ${slot.position}` };
+    if (wk.squad.includes(inId)) return { ok: false, reason: 'Already owned' };
+    const maxAff = maxAffordableForOpenSlot(wk, outId);
+    if (inP.price_t > maxAff) return { ok: false, reason: `Need £${((inP.price_t - maxAff) / 10).toFixed(1)}m` };
+    const cc = clubCounts(wk.squad, pool);
+    if ((cc.get(inP.team_short) || 0) >= 3) return { ok: false, reason: `Max 3 ${inP.team_short}` };
+    return { ok: true, nb: wk.bankAfter - inP.price_t };
+  }
+
+  // Check direct swap (outId currently on pitch -> inId)
   function checkMoveValidity(wk, outId, inId) {
     const outP = pool.get(outId), inP = pool.get(inId);
     if (!outP || !inP) return { ok: false, reason: 'Invalid player' };
@@ -1854,35 +2043,117 @@ OPTIMIZER_UI_JS = r'''
     if (outP.position !== inP.position) return { ok: false, reason: `${inP.position} ≠ ${outP.position}` };
     if (!wk.squad.includes(outId)) return { ok: false, reason: 'Not in squad' };
     if (wk.squad.includes(inId)) return { ok: false, reason: 'Already owned' };
-    const nb = wk.bankAfter + outP.price_t - inP.price_t;
-    if (nb < 0) return { ok: false, reason: `Need £${(-nb / 10).toFixed(1)}m` };
+    const minP = pool._fast.minPriceByPos;
+    let reserve = 0;
+    for (const os of (wk.openSlots || [])) reserve += (minP[os.position] || 40);
+    const avail = wk.bankAfter + outP.price_t - reserve;
+    if (inP.price_t > avail) return { ok: false, reason: `Need £${((inP.price_t - avail) / 10).toFixed(1)}m` };
     const cc = clubCounts(wk.squad, pool);
     if (inP.team_short !== outP.team_short && (cc.get(inP.team_short) || 0) >= 3) {
       return { ok: false, reason: `Max 3 ${inP.team_short}` };
     }
-    return { ok: true, nb };
+    return { ok: true, nb: wk.bankAfter + outP.price_t - inP.price_t };
   }
 
-  // Schedule a transfer in the currently selected GW (works for drag-and-drop OR click modal!)
+  // Remove a player from selected GW -> leaves an empty '+ Add <POS>' slot & frees their budget!
+  function removePlayerFromStep(step, outId) {
+    if (!state.baseSquad) return;
+    ensureEditableLedger();
+    const outP = pool.get(outId);
+    if (!outP) return;
+
+    // If outId was brought in during THIS same step, convert {origOut -> outId} into pending removal of origOut
+    const sameStepMoveIdx = state.planMoves[step].findIndex(m => m.inId === outId);
+    let slotOutId = outId;
+    if (sameStepMoveIdx >= 0) {
+      slotOutId = state.planMoves[step][sameStepMoveIdx].outId;
+      state.planMoves[step].splice(sameStepMoveIdx, 1);
+    }
+    if (!state.pendingOut[step].includes(slotOutId)) {
+      state.pendingOut[step].push(slotOutId);
+    }
+
+    // Auto-focus the newly opened slot and show All Players filtered to that position
+    state.focusedOpenOutId = slotOutId;
+    state.inspectorTab = 'top';
+    state.topPos = outP.position;
+    state.topShowAll = false;
+    syncSeg('topPosSeg', 'pos', state.topPos);
+
+    const updated = rebuildLedgerPlans(true);
+    const wk = updated.weeks[step];
+    const gwNum = GW_LIST[wk.gwIdx];
+    setStatus(`Removed <b>${esc(outP.web_name)}</b> in GW${gwNum} (ITB now <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>) — click <b>+ Add</b> or drag any ${outP.position} into the open slot.`, 'ok');
+  }
+
+  // Undo a pending empty slot removal (restores the removed player)
+  function undoPendingRemove(step, outId) {
+    if (!state.baseSquad) return;
+    ensureEditableLedger();
+    const idx = state.pendingOut[step].indexOf(outId);
+    if (idx >= 0) state.pendingOut[step].splice(idx, 1);
+    if (state.focusedOpenOutId === outId) state.focusedOpenOutId = null;
+    rebuildLedgerPlans(true);
+    setStatus(`Restored <b>${esc(pool.get(outId)?.web_name || '')}</b> to squad.`, 'ok');
+  }
+
+  // Fill an open slot (outId in pendingOut[step]) with inId
+  function fillOpenSlot(step, outId, inId) {
+    if (!state.baseSquad) return false;
+    ensureEditableLedger();
+    const gwi = activeGwIndices();
+    const curPlan = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut);
+    const wk = curPlan.weeks[step];
+    const inP = pool.get(inId);
+
+    // Restoring the exact same player cancels the removal with 0 transfers!
+    if (inId === outId) {
+      undoPendingRemove(step, outId);
+      return true;
+    }
+
+    const chk = checkFillOpenSlot(wk, outId, inId);
+    if (!chk.ok) {
+      setStatus(`Cannot add ${esc(inP?.web_name || '')}: ${esc(chk.reason)}.`, 'err');
+      return false;
+    }
+    const pIdx = state.pendingOut[step].indexOf(outId);
+    if (pIdx >= 0) state.pendingOut[step].splice(pIdx, 1);
+    state.planMoves[step].push({ outId, inId });
+    if (state.focusedOpenOutId === outId) state.focusedOpenOutId = null;
+
+    const updated = rebuildLedgerPlans(true);
+    const nextOpen = updated.weeks[step]?.openSlots || [];
+    if (nextOpen.length > 0) {
+      state.focusedOpenOutId = nextOpen[0].outId;
+      state.topPos = nextOpen[0].position;
+      syncSeg('topPosSeg', 'pos', state.topPos);
+      renderWorkspace();
+    }
+    const hold = state.plans.hold;
+    const netGain = updated.totalEff - hold.totalEff;
+    const outP = pool.get(outId);
+    const gwNum = GW_LIST[gwi[step]];
+    setStatus(
+      `GW${gwNum}: <b>${esc(outP.web_name)} → ${esc(inP.web_name)}</b> · Total <b>${updated.totalEff.toFixed(1)} pts</b> (${netGain >= 0 ? '+' : ''}${netGain.toFixed(1)} vs hold).`,
+      'ok'
+    );
+    return true;
+  }
+
+  // Direct swap (drag onto occupied player or pick from modal)
   function scheduleTransfer(step, outId, inId) {
     if (!state.baseSquad) return false;
-    // If user was viewing an optimizer/hold tab, fork those moves into editable custom ledger first
-    if (state.activePlanKey !== 'custom') {
-      const src = state.plans[state.activePlanKey];
-      if (src && src.mode !== 'wildcard') seedMovesFromPlan(src);
-      state.activePlanKey = 'custom';
-    }
+    ensureEditableLedger();
     const gwi = activeGwIndices();
-    const curPlan = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench);
+    const curPlan = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut);
     const wk = curPlan.weeks[step];
     const chk = checkMoveValidity(wk, outId, inId);
     if (!chk.ok) {
       setStatus(`Cannot transfer ${esc(pool.get(outId)?.web_name || '')} → ${esc(pool.get(inId)?.web_name || '')}: ${esc(chk.reason)}.`, 'err');
       return false;
     }
-    const nextMoves = state.planMoves.map(arr => arr.map(m => ({ ...m })));
-    nextMoves[step].push({ outId, inId });
-    state.planMoves = nextMoves;
+    state.planMoves[step].push({ outId, inId });
     const updated = rebuildLedgerPlans(true);
     const hold = state.plans.hold;
     const netGain = updated.totalEff - hold.totalEff;
@@ -1890,7 +2161,7 @@ OPTIMIZER_UI_JS = r'''
     const gwNum = GW_LIST[gwi[step]];
     const dropMsg = updated.droppedDownstream ? ` (cleared ${updated.droppedDownstream} conflicting later move${updated.droppedDownstream === 1 ? '' : 's'})` : '';
     setStatus(
-      `GW${gwNum}: <b>${esc(outP.web_name)} → ${esc(inP.web_name)}</b>${dropMsg} · Total plan <b>${updated.totalEff.toFixed(1)} pts</b> (${netGain >= 0 ? '+' : ''}${netGain.toFixed(1)} vs hold).`,
+      `GW${gwNum}: <b>${esc(outP.web_name)} → ${esc(inP.web_name)}</b>${dropMsg} · Total <b>${updated.totalEff.toFixed(1)} pts</b> (${netGain >= 0 ? '+' : ''}${netGain.toFixed(1)} vs hold).`,
       'ok'
     );
     return true;
@@ -1898,11 +2169,7 @@ OPTIMIZER_UI_JS = r'''
 
   function cancelTransfer(step, moveIdx) {
     if (!state.baseSquad) return;
-    if (state.activePlanKey !== 'custom') {
-      const src = state.plans[state.activePlanKey];
-      if (src && src.mode !== 'wildcard') seedMovesFromPlan(src);
-      state.activePlanKey = 'custom';
-    }
+    ensureEditableLedger();
     const mv = state.planMoves[step]?.[moveIdx];
     if (!mv) return;
     state.planMoves[step].splice(moveIdx, 1);
@@ -1916,9 +2183,11 @@ OPTIMIZER_UI_JS = r'''
   function cancelAllTransfers() {
     if (!state.baseSquad) return;
     state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
+    state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
+    state.focusedOpenOutId = null;
     state.activePlanKey = 'custom';
     rebuildLedgerPlans(true);
-    setStatus('Cancelled all scheduled transfers — back to your base squad.', 'ok');
+    setStatus('Cancelled all transfers and open removals — back to your base squad.', 'ok');
   }
 
   function runOptimize() {
@@ -1969,7 +2238,6 @@ OPTIMIZER_UI_JS = r'''
           maxPerGw: 3,
           useBench: state.useBench,
         });
-        // Populate editable transfer ledger with optimized plan so user can drag/edit/cancel any move!
         seedMovesFromPlan(best);
         const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench);
         const plans = { custom, best, hold };
@@ -1990,7 +2258,7 @@ OPTIMIZER_UI_JS = r'''
         const ms = Math.round(performance.now() - t0);
         const gain = custom.totalEff - hold.totalEff;
         setStatus(
-          `Optimized ${state.horizon}-GW plan in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'} (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold). Click × on any transfer to cancel, or drag players to tweak.`,
+          `Optimized ${state.horizon}-GW plan in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'} (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
           'ok'
         );
         renderWorkspace();
@@ -2018,7 +2286,7 @@ OPTIMIZER_UI_JS = r'''
     const gwSpan = h === 1 ? `GW${GW_LIST[plan.weeks[0].gwIdx]}` : `GW${GW_LIST[plan.weeks[0].gwIdx]}–GW${GW_LIST[plan.weeks[h - 1].gwIdx]}`;
     const diff = plan.totalEff - hold.totalEff;
 
-    const showKpis = plan.totalTransfers > 0 || plan.mode === 'wildcard' || Boolean(state.plans.best);
+    const showKpis = plan.totalTransfers > 0 || (plan.totalOpen || 0) > 0 || plan.mode === 'wildcard' || Boolean(state.plans.best);
     const holdStrip = document.getElementById('holdStrip');
     const kpiStrip = document.getElementById('optKpis');
 
@@ -2032,34 +2300,35 @@ OPTIMIZER_UI_JS = r'''
           <span class="hs-val">${plan.totalEff.toFixed(1)} pts</span>
           <span class="hs-sub">${(plan.totalEff / h).toFixed(1)} / GW · ${gwSpan}</span>
         </div>
-        <span class="hs-sub">Squad £${sqVal}m + Bank £${(plan.bankEnd / 10).toFixed(1)}m · Drag from Top GW or click Optimize</span>
+        <span class="hs-sub">Squad £${sqVal}m + Bank £${(plan.bankEnd / 10).toFixed(1)}m · Hover any player to remove (×) or drag from All Players</span>
       `;
     } else {
       holdStrip.hidden = true;
       kpiStrip.hidden = false;
       const gainCls = diff > 0.05 ? 'gain' : (diff < -0.05 ? 'loss' : '');
+      const openTxt = plan.totalOpen ? ` · ${plan.totalOpen} open slot${plan.totalOpen === 1 ? '' : 's'}` : '';
       kpiStrip.innerHTML = [
         `<div class="opt-kpi gold"><span>${plan.mode === 'wildcard' ? 'Wildcard Total' : 'Total Plan Points'}</span><strong>${plan.totalEff.toFixed(1)}</strong><small>${state.plans.hold ? `vs ${hold.totalEff.toFixed(1)} without transfers · ${gwSpan}` : `£${(plan.cost / 10).toFixed(1)}m spent · ${gwSpan}`}</small></div>`,
         `<div class="opt-kpi ${gainCls}"><span>Gain From Transfers</span><strong>${state.plans.hold ? ((diff >= 0 ? '+' : '') + diff.toFixed(1) + ' pts') : '—'}</strong><small>${state.plans.hold ? `${(diff / h >= 0 ? '+' : '') + (diff / h).toFixed(2)} pts / GW${plan.totalHits ? ` (incl. −${plan.totalHits * 4} hits)` : ''}` : 'Load your squad to compare'}</small></div>`,
-        `<div class="opt-kpi"><span>Transfers &amp; End Bank</span><strong>${plan.mode === 'wildcard' ? '15-Man' : `${plan.totalTransfers} move${plan.totalTransfers === 1 ? '' : 's'}`}</strong><small>${plan.mode === 'wildcard' ? `£${(plan.bankEnd / 10).toFixed(1)}m left` : `${plan.totalHits} hit${plan.totalHits === 1 ? '' : 's'} · £${(plan.bankEnd / 10).toFixed(1)}m bank at end`}</small></div>`,
+        `<div class="opt-kpi"><span>Transfers &amp; End Bank</span><strong>${plan.mode === 'wildcard' ? '15-Man' : `${plan.totalTransfers} move${plan.totalTransfers === 1 ? '' : 's'}`}</strong><small>${plan.mode === 'wildcard' ? `£${(plan.bankEnd / 10).toFixed(1)}m left` : `${plan.totalHits} hit${plan.totalHits === 1 ? '' : 's'} · £${(plan.bankEnd / 10).toFixed(1)}m ITB${openTxt}`}</small></div>`,
       ].join('');
     }
 
-    // Plan switcher & Cancel All button (NO Apply GW1 Moves button!)
-    const hasOptimizer = Boolean(state.plans.best);
-    const hasTransfers = state.plans.custom && state.plans.custom.totalTransfers > 0;
-    const bar = document.getElementById('planBar');
-    bar.hidden = !hasOptimizer && !hasTransfers;
-
     const sameMoves = (a, b) => {
       if (!a || !b || a.mode === 'wildcard' || b.mode === 'wildcard') return false;
-      if (a.weeks.length !== b.weeks.length) return false;
+      if ((a.totalOpen || 0) !== (b.totalOpen || 0) || a.weeks.length !== b.weeks.length) return false;
       return a.weeks.every((w, i) => JSON.stringify(w.moves) === JSON.stringify(b.weeks[i].moves));
     };
+    const hasOptimizer = Boolean(state.plans.best);
+    const hasActivity = state.plans.custom && (state.plans.custom.totalTransfers > 0 || (state.plans.custom.totalOpen || 0) > 0);
+    const bar = document.getElementById('planBar');
+    bar.hidden = !hasOptimizer && !hasActivity;
+
     const chipDefs = [];
     if (state.plans.custom) {
       const cm = state.plans.custom.totalTransfers;
-      chipDefs.push(['custom', `My Plan (${cm} move${cm === 1 ? '' : 's'})`]);
+      const co = state.plans.custom.totalOpen || 0;
+      chipDefs.push(['custom', `My Plan (${cm} move${cm === 1 ? '' : 's'}${co ? `, ${co} open` : ''})`]);
     }
     if (state.plans.best && (state.plans.best.mode === 'wildcard' || !sameMoves(state.plans.custom, state.plans.best))) {
       chipDefs.push(['best', state.plans.best.mode === 'wildcard' ? 'Optimal Wildcard' : `Restore Optimized (${state.plans.best.totalTransfers} moves)`]);
@@ -2067,15 +2336,15 @@ OPTIMIZER_UI_JS = r'''
     if (state.plans.noHit && !sameMoves(state.plans.custom, state.plans.noHit)) {
       chipDefs.push(['noHit', `No-Hit (${state.plans.noHit.totalTransfers} moves)`]);
     }
-    if (state.plans.hold && (hasOptimizer || hasTransfers)) {
+    if (state.plans.hold && (hasOptimizer || hasActivity)) {
       chipDefs.push(['hold', `Hold (${state.plans.hold.totalEff.toFixed(1)})`]);
     }
     document.getElementById('planChips').innerHTML = chipDefs.map(([k, lbl]) =>
       `<button type="button" class="chip ${k === state.activePlanKey ? 'on' : ''}" data-plan="${k}">${esc(lbl)}</button>`
     ).join('');
-    document.getElementById('btnCancelAll').hidden = !hasTransfers;
+    document.getElementById('btnCancelAll').hidden = !hasActivity;
 
-    // Week Timeline with per-week gain badge & inline cancel button on every move
+    // Week Timeline
     if (state.selectedStep >= plan.weeks.length) state.selectedStep = 0;
     const editableMoves = plan.mode !== 'wildcard' && state.baseSquad != null;
     document.getElementById('planTimeline').innerHTML = plan.weeks.map((wk, idx) => {
@@ -2085,24 +2354,33 @@ OPTIMIZER_UI_JS = r'''
       const deltaBadge = Math.abs(wkDiff) >= 0.05
         ? `<span class="wk-delta ${wkDiff > 0 ? 'pos' : 'neg'}">${wkDiff > 0 ? '+' : ''}${wkDiff.toFixed(1)}</span>`
         : '';
+      const capName = wk.eval.captain ? wk.eval.captain.web_name : '—';
       let movesHtml = '';
       if (plan.mode === 'wildcard') {
         movesHtml = idx === 0 ? `<div class="gw-roll">Fresh 15-man build</div>` : `<div class="gw-roll">Hold squad</div>`;
-      } else if (wk.moves.length === 0) {
-        movesHtml = `<div class="gw-roll">${plan.mode === 'hold' ? 'No transfers' : `Roll → ${wk.ftAfter} FT`}</div>`;
       } else {
-        movesHtml = wk.moves.map((mv, mi) => {
+        const movePills = (wk.moves || []).map((mv, mi) => {
           const outP = pool.get(mv.outId), inP = pool.get(mv.inId);
           const isHit = (mi + 1) > wk.ftBefore;
           const xBtn = editableMoves
             ? `<button type="button" class="gw-move-x" data-cancel-step="${idx}" data-cancel-idx="${mi}" title="Cancel transfer">×</button>`
             : '';
           return `<div class="gw-move"><span class="gw-move-txt"><span class="out">${esc(outP.web_name)}</span> → <span class="in">${esc(inP.web_name)}</span></span><span class="tag ${isHit ? 'hit' : 'ft'}">${isHit ? '-4' : 'FT'}</span>${xBtn}</div>`;
-        }).join('');
+        });
+        const openPills = (wk.openSlots || []).map(os => {
+          const xBtn = editableMoves
+            ? `<button type="button" class="gw-move-x" data-undo-open-step="${idx}" data-undo-open-id="${os.outId}" title="Restore ${esc(os.web_name)}">↩</button>`
+            : '';
+          return `<div class="gw-move pending"><span class="gw-move-txt"><span class="out">${esc(os.web_name)}</span> → <span class="open-lbl">+ Add ${os.position}</span></span>${xBtn}</div>`;
+        });
+        const combined = [...movePills, ...openPills];
+        movesHtml = combined.length
+          ? combined.join('')
+          : `<div class="gw-roll">${plan.mode === 'hold' ? 'No transfers' : `Roll → ${wk.ftAfter} FT`}</div>`;
       }
       return `<div class="gw-card ${idx === state.selectedStep ? 'active' : ''}" data-step="${idx}" role="button" tabindex="0">
         <div class="gw-card-head"><b>GW${gwNum}</b><span class="gw-card-score"><span class="gw-card-pts">${wk.netXiCap.toFixed(1)}</span>${deltaBadge}</span></div>
-        <div class="gw-card-cap">C · <strong>${esc(wk.eval.captain.web_name)}</strong></div>
+        <div class="gw-card-cap">C · <strong>${esc(capName)}</strong></div>
         ${movesHtml}
       </div>`;
     }).join('');
@@ -2117,19 +2395,19 @@ OPTIMIZER_UI_JS = r'''
     const canEdit = state.baseSquad != null && plan.mode !== 'wildcard';
     const newInMoveIdx = new Map();
     (wk.moves || []).forEach((m, mi) => newInMoveIdx.set(m.inId, mi));
+    const openSlots = wk.openSlots || [];
 
     const wkDiff = holdWk ? (wk.netEff - holdWk.netEff) : 0;
     const gainSpan = Math.abs(wkDiff) >= 0.05
       ? ` <span class="${wkDiff > 0 ? 'pm-gain' : 'pm-loss'}">(${wkDiff > 0 ? '+' : ''}${wkDiff.toFixed(1)} vs hold)</span>`
       : '';
 
-    // --- Left: Drag-and-Drop Pitch ---
     document.getElementById('pitchTitle').textContent = `GW${gwNum} · ${ev.formation}`;
     document.getElementById('pitchMeta').innerHTML = `XI+C <b>${wk.netXiCap.toFixed(1)}</b>${gainSpan} · ITB <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>`;
 
     const cardHtml = (p, isBench = false) => {
-      const isCap = !isBench && p.fpl_id === ev.captain.fpl_id;
-      const isVice = !isBench && p.fpl_id === ev.vice.fpl_id;
+      const isCap = !isBench && ev.captain && p.fpl_id === ev.captain.fpl_id;
+      const isVice = !isBench && ev.vice && p.fpl_id === ev.vice.fpl_id && !isCap;
       const pts = p.xpts[wk.gwIdx] * (isCap ? 2 : 1);
       const badge = isCap ? '<span class="fh-badge">C</span>' : (isVice ? '<span class="fh-badge vice">V</span>' : '');
       const flag = (p.status === 'i' || p.status === 's' || p.status === 'u' || p.chance === 0)
@@ -2143,7 +2421,7 @@ OPTIMIZER_UI_JS = r'''
         state.forceSell.has(p.fpl_id) ? 'forced-sell' : '',
       ].filter(Boolean).join(' ');
       const removeBtn = canEdit
-        ? `<button type="button" class="fh-x" data-act="replace-out" data-fid="${p.fpl_id}" title="Remove / replace ${esc(p.web_name)} in GW${gwNum}">×</button>`
+        ? `<button type="button" class="fh-x" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove ${esc(p.web_name)} (frees £${p.price.toFixed(1)}m)">×</button>`
         : '';
       const undoBtn = (canEdit && isNewIn)
         ? `<button type="button" class="fh-x undo" data-cancel-step="${step}" data-cancel-idx="${newInMoveIdx.get(p.fpl_id)}" title="Cancel incoming transfer">↩</button>`
@@ -2159,34 +2437,84 @@ OPTIMIZER_UI_JS = r'''
       </div>`;
     };
 
+    const emptySlotHtml = (os) => {
+      const focused = state.focusedOpenOutId === os.outId ? ' focused' : '';
+      return `<div class="fh-p empty-slot${focused}" data-open-slot="1" data-open-out="${os.outId}" data-pos="${os.position}" title="Click to browse ${os.position}s or drag a ${os.position} here">
+        <button type="button" class="fh-x undo" data-undo-open-step="${step}" data-undo-open-id="${os.outId}" title="Restore ${esc(os.web_name)}">↩</button>
+        <div class="empty-plus">+</div>
+        <div class="empty-lbl">Add ${os.position}</div>
+        <div class="empty-sub">out: ${esc(os.web_name)}</div>
+      </div>`;
+    };
+
+    // Place XI players + open slots (up to 11 on pitch; remaining open slots in bench)
     const byPos = { GK: [], DEF: [], MID: [], FWD: [] };
-    for (const p of ev.xi) byPos[p.position].push(p);
+    for (const p of ev.xi) byPos[p.position].push(cardHtml(p, false));
+    let pitchCount = ev.xi.length;
+    const benchOpenSlots = [];
+    for (const os of openSlots) {
+      const canPutOnPitch = pitchCount < 11 && (os.position !== 'GK' || byPos.GK.length === 0) && byPos[os.position].length < POS_QUOTA[os.position];
+      if (canPutOnPitch) {
+        byPos[os.position].push(emptySlotHtml(os));
+        pitchCount++;
+      } else {
+        benchOpenSlots.push(os);
+      }
+    }
+
     document.getElementById('pitchRows').innerHTML =
       '<div class="fh-lines"><i class="fh-box-top"></i><i class="fh-half"></i><i class="fh-circle"></i><i class="fh-box-bot"></i></div>' +
-      POS_ORDER.map(pos => `<div class="fh-row">${byPos[pos].map(p => cardHtml(p, false)).join('')}</div>`).join('');
+      POS_ORDER.map(pos => `<div class="fh-row">${byPos[pos].join('')}</div>`).join('');
 
     document.getElementById('benchTotal').textContent = `+${ev.benchAdd.toFixed(1)} autosub EV`;
-    document.getElementById('pitchBench').innerHTML = ev.bench.map(p => cardHtml(p, true)).join('');
+    document.getElementById('pitchBench').innerHTML =
+      ev.bench.map(p => cardHtml(p, true)).join('') + benchOpenSlots.map(os => emptySlotHtml(os)).join('');
+
     document.getElementById('pitchNote').innerHTML = canEdit
-      ? `<b>Drag &amp; drop</b> any player from <b>Top GW${gwNum}</b> onto a pitch card to transfer them in · Hover a card for <b>×</b> (replace) or <b>↩</b> (cancel) · Click shirt for distribution.`
+      ? `Hover any player and click <b>×</b> to remove them &amp; free budget — click an empty <b>+ Add</b> slot or drag from <b>All Players</b> to fill it.`
       : 'Click any shirt to view its simulated points distribution.';
 
-    // --- Right: Dual-Tab Inspector ---
-    document.getElementById('itabSquad').textContent = 'My Squad';
-    document.getElementById('itabTop').textContent = `Top GW${gwNum}`;
+    // --- Right: Inspector ---
+    document.getElementById('itabSquad').textContent = `My Squad (${wk.squad.length})`;
+    document.getElementById('itabTop').textContent = `All Players`;
     document.querySelectorAll('#inspectorTabs .inspector-tab').forEach(b => {
       b.classList.toggle('on', b.dataset.itab === state.inspectorTab);
     });
     document.getElementById('topFilters').hidden = state.inspectorTab !== 'top';
-    document.getElementById('topSortGwBtn').textContent = `GW${gwNum}`;
-    document.getElementById('topSortHorBtn').textContent = `${state.horizon}W`;
+
+    // Focus banner when filling an open slot
+    const slotBanner = document.getElementById('slotBanner');
+    const activeOpen = openSlots.find(o => o.outId === state.focusedOpenOutId) || (state.inspectorTab === 'top' && openSlots.length === 1 ? openSlots[0] : null);
+    if (activeOpen && state.inspectorTab === 'top' && canEdit) {
+      const maxAff = maxAffordableForOpenSlot(wk, activeOpen.outId);
+      slotBanner.hidden = false;
+      slotBanner.innerHTML = `<span>Adding <b>${activeOpen.position}</b> (sold ${esc(activeOpen.web_name)}) · Max <b>£${(maxAff / 10).toFixed(1)}m</b></span><button type="button" id="btnClearFocus">Done</button>`;
+      document.getElementById('btnClearFocus').addEventListener('click', () => {
+        state.focusedOpenOutId = null;
+        state.topPos = '';
+        syncSeg('topPosSeg', 'pos', '');
+        renderWorkspace();
+      });
+    } else {
+      slotBanner.hidden = true;
+    }
+
+    // Update sort pill labels with active arrow
+    const arrow = state.topSortDir === 'desc' ? ' ↓' : ' ↑';
+    document.getElementById('topSortGwBtn').textContent = `GW${gwNum}` + (state.topSort === 'gw' ? arrow : '');
+    document.getElementById('topSortHorBtn').textContent = `${state.horizon}W` + (state.topSort === 'horizon' ? arrow : '');
+    document.getElementById('topSortPriceBtn').textContent = `£` + (state.topSort === 'price' ? arrow : '');
+    document.getElementById('topSortValBtn').textContent = `Pts/£` + (state.topSort === 'value' ? arrow : '');
+    syncSeg('topSortSeg', 'sort', state.topSort);
+    document.getElementById('btnAffordable').classList.toggle('on', state.topOnlyAffordable);
 
     const sqCost = squadCost(wk.squad, pool) / 10;
-    document.getElementById('squadValueMeta').innerHTML = `£${sqCost.toFixed(1)}m · ITB £${(wk.bankAfter / 10).toFixed(1)}m`;
+    document.getElementById('squadValueMeta').innerHTML = `£${sqCost.toFixed(1)}m · ITB <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>`;
 
     if (state.inspectorTab === 'top') {
-      renderTopPlayersTable(plan, wk);
+      renderAllPlayersTable(plan, wk, activeOpen);
     } else {
+      document.getElementById('btnShowAllPlayers').hidden = true;
       renderSquadTable(plan, wk);
     }
   }
@@ -2199,9 +2527,26 @@ OPTIMIZER_UI_JS = r'''
     const newInMoveIdx = new Map();
     (wk.moves || []).forEach((m, mi) => newInMoveIdx.set(m.inId, mi));
 
-    const sqPlayers = wk.squad.map(id => pool.get(id));
+    const sqPlayers = wk.squad.map(id => pool.get(id)).filter(Boolean);
     const posRank = { GK: 0, DEF: 1, MID: 2, FWD: 3 };
     sqPlayers.sort((a, b) => (posRank[a.position] - posRank[b.position]) || (b.xpts[wk.gwIdx] - a.xpts[wk.gwIdx]));
+
+    const openRowsHtml = (wk.openSlots || []).map(os => {
+      const rp = pool.get(os.outId);
+      const rGw = rp ? (rp.xpts[wk.gwIdx] || 0).toFixed(1) : '0.0';
+      return `
+      <tr class="open-row" data-open-slot="1" data-open-out="${os.outId}" data-pos="${os.position}">
+        <td><div class="p-cell"><span class="pos-tag ${os.position}">${os.position}</span><div><div class="p-name-main" style="color:var(--gold)">Empty ${os.position} Slot</div><div class="p-name-sub">Out: ${esc(os.web_name)} (${rGw} GW${gwNum})</div></div></div></td>
+        <td class="price-col">+£${(os.price_t / 10).toFixed(1)}</td>
+        <td class="empty">0.0</td>
+        <td class="empty">0.0</td>
+        <td><div class="act-btns has-active">
+          <button type="button" class="act-btn apply-btn" data-act="focus-open" data-fid="${os.outId}">+ Add</button>
+          <button type="button" class="act-btn" data-undo-open-step="${step}" data-undo-open-id="${os.outId}" title="Restore ${esc(os.web_name)}">↩</button>
+        </div></td>
+      </tr>
+    `;
+    }).join('');
 
     const rowsHtml = sqPlayers.map(p => {
       const gwVal = p.xpts[wk.gwIdx] || 0;
@@ -2210,72 +2555,156 @@ OPTIMIZER_UI_JS = r'''
       const isSell = state.forceSell.has(p.fpl_id);
       const isNewIn = newInMoveIdx.has(p.fpl_id);
       const gwCell = p.fotmob_id
-        ? `<button class="score" style="font-size:13.5px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwVal.toFixed(1)}</button>`
+        ? `<button class="score" style="font-size:13px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwVal.toFixed(1)}</button>`
         : `<span class="empty">${gwVal.toFixed(1)}</span>`;
       const actions = `<div class="act-btns ${isLocked || isSell || isNewIn ? 'has-active' : ''}">
-        ${canEdit && isNewIn ? `<button type="button" class="act-btn sell-on" data-cancel-step="${step}" data-cancel-idx="${newInMoveIdx.get(p.fpl_id)}" title="Cancel GW${gwNum} transfer">↩</button>` : ''}
-        <button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}" title="Lock player">L</button>
-        ${canEdit ? `<button type="button" class="act-btn ${isSell ? 'sell-on' : ''}" data-act="sell" data-fid="${p.fpl_id}" title="Force sell">S</button>` : ''}
-        ${canEdit ? `<button type="button" class="act-btn" data-act="replace-out" data-fid="${p.fpl_id}" title="Replace in GW${gwNum}">⇄</button>` : ''}
+        ${canEdit && isNewIn ? `<button type="button" class="act-btn sell-on" data-cancel-step="${step}" data-cancel-idx="${newInMoveIdx.get(p.fpl_id)}" title="Cancel transfer">↩</button>` : ''}
+        <button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}" title="Lock">L</button>
+        ${canEdit ? `<button type="button" class="act-btn ${isSell ? 'sell-on' : ''}" data-act="sell" data-fid="${p.fpl_id}" title="Force sell in optimizer">S</button>` : ''}
+        ${canEdit ? `<button type="button" class="act-btn" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove player (frees £${p.price.toFixed(1)}m)">×</button>` : ''}
       </div>`;
       return `<tr draggable="${canEdit ? 'true' : 'false'}" data-drop-slot="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
-        <td><div class="p-cell"><span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · £${p.price.toFixed(1)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
+        <td><div class="p-cell"><span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
+        <td class="price-col">£${p.price.toFixed(1)}</td>
         <td>${gwCell}</td>
         <td style="color:var(--gold);font-weight:700;font-family:var(--font-mono)">${hTot.toFixed(1)}</td>
         <td>${actions}</td>
       </tr>`;
     }).join('');
     document.getElementById('squadTable').innerHTML =
-      `<thead><tr><th>GW${gwNum} Squad</th><th class="cur-gw">GW${gwNum}</th><th>${state.horizon}W</th><th>Edit</th></tr></thead><tbody>${rowsHtml}</tbody>`;
+      `<thead><tr><th>GW${gwNum} Squad</th><th>£</th><th class="cur-gw">GW${gwNum} Pts</th><th>${state.horizon}W Pts</th><th>Edit</th></tr></thead><tbody>${openRowsHtml}${rowsHtml}</tbody>`;
     document.getElementById('inspectorNote').innerHTML =
-      `Use <b>⇄</b> to replace a player in GW${gwNum}, <b>↩</b> to undo a transfer, or switch to <b>Top GW${gwNum}</b> to drag players onto your pitch.`;
+      `Click <b>×</b> to remove a player and free their budget, <b>↩</b> to cancel a transfer, or switch to <b>All Players</b> to browse all ${pool.size} players.`;
   }
 
-  function renderTopPlayersTable(plan, wk) {
+  function renderAllPlayersTable(plan, wk, activeOpen) {
     const gwi = activeGwIndices();
     const gwNum = GW_LIST[wk.gwIdx];
     const ownedSet = new Set(wk.squad);
+    const openSlots = wk.openSlots || [];
     const canEdit = state.baseSquad != null && plan.mode !== 'wildcard';
     const q = state.topQuery.trim().toLowerCase();
 
-    const list = [...pool.values()]
-      .filter(p => p.fotmob_id && (!state.topPos || p.position === state.topPos) && (!q || `${p.name} ${p.web_name} ${p.team} ${p.team_short}`.toLowerCase().includes(q)))
-      .map(p => ({
-        p,
-        gwPts: p.xpts[wk.gwIdx] || 0,
-        hTot: gwi.reduce((s, i) => s + (p.xpts[i] || 0), 0),
-      }))
-      .sort((a, b) => (state.topSort === 'gw' ? (b.gwPts - a.gwPts) || (b.hTot - a.hTot) : (b.hTot - a.hTot) || (b.gwPts - a.gwPts)))
-      .slice(0, 60);
+    // Compute max affordable ceiling for the 'Affordable' filter
+    let maxAffByPos = null;
+    if (state.topOnlyAffordable && canEdit) {
+      maxAffByPos = { GK: 0, DEF: 0, MID: 0, FWD: 0 };
+      if (activeOpen) {
+        maxAffByPos[activeOpen.position] = maxAffordableForOpenSlot(wk, activeOpen.outId);
+      } else {
+        for (const os of openSlots) {
+          maxAffByPos[os.position] = Math.max(maxAffByPos[os.position], maxAffordableForOpenSlot(wk, os.outId));
+        }
+        const minP = pool._fast.minPriceByPos;
+        let reserve = 0;
+        for (const os of openSlots) reserve += (minP[os.position] || 40);
+        for (const id of wk.squad) {
+          const sp = pool.get(id);
+          if (sp) maxAffByPos[sp.position] = Math.max(maxAffByPos[sp.position], wk.bankAfter + sp.price_t - reserve);
+        }
+      }
+    }
 
-    const rowsHtml = list.map(({ p, gwPts, hTot }, idx) => {
+    // INCLUDE ALL 691 PLAYERS (including 0-xPts & fpl_extras!)
+    const allFiltered = [];
+    for (const p of pool.values()) {
+      if (state.topPos && p.position !== state.topPos) continue;
+      if (q && !`${p.name} ${p.web_name} ${p.team} ${p.team_short}`.toLowerCase().includes(q)) continue;
+      if (maxAffByPos && p.price_t > maxAffByPos[p.position]) continue;
+      const gwPts = p.xpts[wk.gwIdx] || 0;
+      let hTot = 0;
+      for (let i = 0; i < gwi.length; i++) hTot += p.xpts[gwi[i]] || 0;
+      const val = hTot / Math.max(p.price, 3.5);
+      allFiltered.push({ p, gwPts, hTot, val });
+    }
+
+    const dir = state.topSortDir === 'asc' ? 1 : -1;
+    allFiltered.sort((a, b) => {
+      let d = 0;
+      if (state.topSort === 'gw') d = (a.gwPts - b.gwPts) || (a.hTot - b.hTot);
+      else if (state.topSort === 'horizon') d = (a.hTot - b.hTot) || (a.gwPts - b.gwPts);
+      else if (state.topSort === 'price') d = (a.p.price_t - b.p.price_t) || (a.hTot - b.hTot);
+      else d = (a.val - b.val) || (a.hTot - b.hTot);
+      return d !== 0 ? d * dir : a.p.web_name.localeCompare(b.p.web_name);
+    });
+
+    const limit = (state.topShowAll || q.length > 0) ? allFiltered.length : 100;
+    const shown = allFiltered.slice(0, limit);
+
+    const rowsHtml = shown.map(({ p, gwPts, hTot, val }) => {
       const inWk = ownedSet.has(p.fpl_id);
       const isLocked = state.locked.has(p.fpl_id);
       const canDrag = canEdit && !inWk;
+      // Check if an open slot of this player's position exists (enables 1-click fill!)
+      const matchingOpen = (activeOpen && activeOpen.position === p.position)
+        ? activeOpen
+        : openSlots.find(o => o.position === p.position);
+
       let actionHtml = '';
       if (inWk) {
         actionHtml = `<span class="owned-pill">Owned</span>`;
       } else if (canEdit) {
-        actionHtml = `<button type="button" class="act-btn apply-btn" data-act="bring-in" data-fid="${p.fpl_id}">+ Add</button>`;
+        if (matchingOpen) {
+          const chk = checkFillOpenSlot(wk, matchingOpen.outId, p.fpl_id);
+          const lbl = p.fpl_id === matchingOpen.outId ? '↩ Keep' : '+ Add';
+          actionHtml = `<button type="button" class="act-btn apply-btn" data-act="fill-open" data-open-out="${matchingOpen.outId}" data-fid="${p.fpl_id}" ${chk.ok || p.fpl_id === matchingOpen.outId ? '' : `disabled title="${esc(chk.reason)}"`}>${lbl}</button>`;
+        } else {
+          actionHtml = `<button type="button" class="act-btn apply-btn" data-act="bring-in" data-fid="${p.fpl_id}">+ Add</button>`;
+        }
       } else {
         actionHtml = `<button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}">${isLocked ? 'Locked' : '+ Lock'}</button>`;
       }
+
+      const gwCell = p.fotmob_id
+        ? `<button class="score" style="font-size:13px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwPts.toFixed(1)}</button>`
+        : `<span class="empty">${gwPts.toFixed(1)}</span>`;
+      const valSub = state.topSort === 'value' ? `<div class="p-name-sub">${val.toFixed(2)}/£</div>` : '';
+
       return `<tr draggable="${canDrag ? 'true' : 'false'}" data-drag-top="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
-        <td><div class="p-cell">${canDrag ? '<span class="drag-grip" title="Drag onto pitch">⋮⋮</span>' : `<span class="rank-num">${idx + 1}</span>`}<span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · £${p.price.toFixed(1)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
-        <td><button class="score" style="font-size:13.5px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwPts.toFixed(1)}</button></td>
-        <td style="color:var(--gold);font-weight:700;font-family:var(--font-mono)">${hTot.toFixed(1)}</td>
+        <td><div class="p-cell">${canDrag ? '<span class="drag-grip" title="Drag onto pitch">⋮⋮</span>' : ''}<span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
+        <td class="price-col">£${p.price.toFixed(1)}</td>
+        <td>${gwCell}</td>
+        <td style="color:var(--gold);font-weight:700;font-family:var(--font-mono)">${hTot.toFixed(1)}${valSub}</td>
         <td>${actionHtml}</td>
       </tr>`;
-    }).join('') || `<tr><td colspan="4" class="no-results">No matching players</td></tr>`;
+    }).join('') || `<tr><td colspan="5" class="no-results">No matching players</td></tr>`;
 
+    const thArrow = col => state.topSort === col ? (state.topSortDir === 'desc' ? ' ↓' : ' ↑') : '';
     document.getElementById('squadTable').innerHTML =
-      `<thead><tr><th>Top Players · Drag to Pitch</th><th class="${state.topSort === 'gw' ? 'cur-gw' : ''}">GW${gwNum}</th><th class="${state.topSort === 'horizon' ? 'cur-gw' : ''}">${state.horizon}W</th><th>Action</th></tr></thead><tbody>${rowsHtml}</tbody>`;
+      `<thead><tr>
+        <th>Players (${allFiltered.length})</th>
+        <th class="${state.topSort === 'price' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="price">£${thArrow('price')}</button></th>
+        <th class="${state.topSort === 'gw' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="gw">GW${gwNum} Pts${thArrow('gw')}</button></th>
+        <th class="${state.topSort === 'horizon' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="horizon">${state.horizon}W Pts${thArrow('horizon')}</button></th>
+        <th>Add</th>
+      </tr></thead><tbody>${rowsHtml}</tbody>`;
+
+    const showMoreBtn = document.getElementById('btnShowAllPlayers');
+    if (allFiltered.length > shown.length) {
+      showMoreBtn.hidden = false;
+      showMoreBtn.textContent = `Show all ${allFiltered.length} players (showing ${shown.length})`;
+    } else {
+      showMoreBtn.hidden = true;
+    }
+
     document.getElementById('inspectorNote').innerHTML = canEdit
-      ? `<b>Drag</b> any player row onto a matching position on the pitch to transfer them in for <b>GW${gwNum}</b>, or click <b>+ Add</b>.`
-      : `Click <b>+ Lock</b> to pin a player into your Wildcard build.`;
+      ? `Includes all <b>${pool.size}</b> FPL players (including 0-pt enablers). Click column headers or sort pills to flip ↑/↓, drag onto pitch, or click <b>+ Add</b>.`
+      : `Click <b>+ Lock</b> to pin any player into your Wildcard build.`;
   }
 
-  // --- Drag & Drop Highlighting & Handlers ---
+  function setTopSort(col) {
+    if (state.topSort === col) {
+      state.topSortDir = state.topSortDir === 'desc' ? 'asc' : 'desc';
+    } else {
+      state.topSort = col;
+      state.topSortDir = (col === 'price') ? 'asc' : 'desc';
+    }
+    const plan = state.plans[state.activePlanKey];
+    const hold = state.plans.hold || plan;
+    if (plan) renderPitchAndInspector(plan, plan.weeks[state.selectedStep], hold.weeks[state.selectedStep]);
+  }
+
+  // --- Drag & Drop Visuals & Handlers ---
   function clearDropVisuals() {
     document.querySelectorAll('.drop-valid,.drop-invalid,.drop-over,.drop-dim').forEach(el => {
       el.classList.remove('drop-valid', 'drop-invalid', 'drop-over', 'drop-dim');
@@ -2290,6 +2719,24 @@ OPTIMIZER_UI_JS = r'''
     const inP = pool.get(inId);
     if (!wk || !inP) return;
 
+    // Highlight matching empty open slots first!
+    document.querySelectorAll('[data-open-slot="1"]').forEach(el => {
+      const outId = Number(el.dataset.openOut);
+      if (el.dataset.pos !== inP.position) {
+        el.classList.add('drop-dim');
+        return;
+      }
+      const chk = (inId === outId) ? { ok: true, nb: wk.bankAfter - inP.price_t } : checkFillOpenSlot(wk, outId, inId);
+      el.classList.add(chk.ok ? 'drop-valid' : 'drop-invalid');
+      if (el.classList.contains('fh-p')) {
+        const hint = document.createElement('span');
+        hint.className = 'drop-hint' + (chk.ok ? '' : ' bad');
+        hint.textContent = chk.ok ? `ITB £${(chk.nb / 10).toFixed(1)}m` : chk.reason;
+        el.appendChild(hint);
+      }
+    });
+
+    // And matching occupied squad slots
     document.querySelectorAll('[data-drop-slot="1"]').forEach(el => {
       const outId = Number(el.dataset.fid);
       const outP = pool.get(outId);
@@ -2323,8 +2770,7 @@ OPTIMIZER_UI_JS = r'''
         return;
       }
       const chk = checkMoveValidity(wk, outId, inId);
-      if (chk.ok) el.classList.add('drop-valid');
-      else el.classList.add('drop-dim');
+      el.classList.add(chk.ok ? 'drop-valid' : 'drop-dim');
     });
   }
 
@@ -2346,7 +2792,6 @@ OPTIMIZER_UI_JS = r'''
       state.dragPayload = { type: 'squad', fid };
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('text/plain', `squad:${fid}`);
-      // Auto-reveal Top GW filtered to the dragged player's position so you can drop straight onto a replacement
       const fromPitch = sqEl.classList.contains('fh-p');
       if (fromPitch && outP && (state.inspectorTab !== 'top' || state.topPos !== outP.position)) {
         requestAnimationFrame(() => {
@@ -2358,7 +2803,7 @@ OPTIMIZER_UI_JS = r'''
           syncSeg('topPosSeg', 'pos', state.topPos);
           document.querySelectorAll('#inspectorTabs .inspector-tab').forEach(b => b.classList.toggle('on', b.dataset.itab === 'top'));
           document.getElementById('topFilters').hidden = false;
-          renderTopPlayersTable(plan, plan.weeks[state.selectedStep]);
+          renderAllPlayersTable(plan, plan.weeks[state.selectedStep], null);
           highlightDropTargetsForSquad(fid);
         });
       } else {
@@ -2370,7 +2815,7 @@ OPTIMIZER_UI_JS = r'''
   ws.addEventListener('dragover', e => {
     if (!state.dragPayload) return;
     if (state.dragPayload.type === 'top') {
-      const target = e.target.closest('[data-drop-slot="1"].drop-valid');
+      const target = e.target.closest('[data-open-slot="1"].drop-valid, [data-drop-slot="1"].drop-valid');
       if (target) {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
@@ -2396,6 +2841,16 @@ OPTIMIZER_UI_JS = r'''
   ws.addEventListener('drop', e => {
     if (!state.dragPayload) return;
     if (state.dragPayload.type === 'top') {
+      const openTarget = e.target.closest('[data-open-slot="1"].drop-valid');
+      if (openTarget) {
+        e.preventDefault();
+        const outId = Number(openTarget.dataset.openOut);
+        const inId = state.dragPayload.fid;
+        state.dragPayload = null;
+        clearDropVisuals();
+        fillOpenSlot(state.selectedStep, outId, inId);
+        return;
+      }
       const target = e.target.closest('[data-drop-slot="1"].drop-valid');
       if (target) {
         e.preventDefault();
@@ -2447,6 +2902,8 @@ OPTIMIZER_UI_JS = r'''
       state.budgetTenths = squadCost(ids, pool) + state.bankTenths;
       state.ft = Math.max(0, Math.min(5, Number(data.estimated_ft || 1)));
       state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
+      state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
+      state.focusedOpenOutId = null;
       state.plans = {};
       state.activePlanKey = 'custom';
       state.selectedStep = 0;
@@ -2467,26 +2924,7 @@ OPTIMIZER_UI_JS = r'''
     }
   }
 
-  // --- Unified Replace-Out / Add-In Modal (for selected GW!) ---
-  function openReplaceOutModal(outId) {
-    const plan = state.plans[state.activePlanKey];
-    if (!plan) return;
-    const wk = plan.weeks[state.selectedStep];
-    const outP = pool.get(outId);
-    const gwNum = GW_LIST[wk.gwIdx];
-    const avail = wk.bankAfter + outP.price_t;
-    state.modalMode = 'replaceOut';
-    state.modalOutId = outId;
-    state.modalInId = null;
-    document.getElementById('swapTitle').textContent = `GW${gwNum}: Replace ${outP.web_name}`;
-    document.getElementById('swapSubtitle').textContent = `${outP.position} · £${outP.price.toFixed(1)}m · Max affordable £${(avail / 10).toFixed(1)}m`;
-    const srch = document.getElementById('swapSearch');
-    srch.hidden = false;
-    srch.value = '';
-    renderSwapModalList();
-    document.getElementById('swapModal').showModal();
-  }
-
+  // --- Bring-In Modal (only when clicking + Add while no open slot of that position exists) ---
   function openBringInModal(inId) {
     const plan = state.plans[state.activePlanKey];
     if (!plan) return;
@@ -2495,66 +2933,30 @@ OPTIMIZER_UI_JS = r'''
     const gwNum = GW_LIST[wk.gwIdx];
     const remGws = activeGwIndices().slice(state.selectedStep);
     const inRem = remGws.reduce((s, i) => s + (inP.xpts[i] || 0), 0);
-    state.modalMode = 'bringIn';
     state.modalInId = inId;
-    state.modalOutId = null;
     document.getElementById('swapTitle').textContent = `GW${gwNum}: Add ${inP.web_name} (${inP.team_short})`;
     document.getElementById('swapSubtitle').textContent = `${inP.position} · £${inP.price.toFixed(1)}m · ${inRem.toFixed(1)} pts remaining · Pick who to transfer out:`;
     document.getElementById('swapSearch').hidden = true;
-    renderSwapModalList();
-    document.getElementById('swapModal').showModal();
-  }
 
-  function renderSwapModalList() {
-    const plan = state.plans[state.activePlanKey];
-    if (!plan) return;
-    const wk = plan.weeks[state.selectedStep];
-    const remGws = activeGwIndices().slice(state.selectedStep);
     const remLbl = remGws.length === 1 ? `GW${GW_LIST[remGws[0]]}` : `${remGws.length}W`;
+    const slots = wk.squad
+      .map(id => pool.get(id))
+      .filter(p => p && p.position === inP.position)
+      .map(p => {
+        const outRem = remGws.reduce((s, i) => s + (p.xpts[i] || 0), 0);
+        const chk = checkMoveValidity(wk, p.fpl_id, inP.fpl_id);
+        return { p, outRem, delta: inRem - outRem, chk };
+      })
+      .sort((a, b) => (Number(!a.chk.ok) - Number(!b.chk.ok)) || (b.delta - a.delta));
 
-    if (state.modalMode === 'bringIn') {
-      const inP = pool.get(state.modalInId);
-      const inRem = remGws.reduce((s, i) => s + (inP.xpts[i] || 0), 0);
-      const slots = wk.squad
-        .map(id => pool.get(id))
-        .filter(p => p.position === inP.position)
-        .map(p => {
-          const outRem = remGws.reduce((s, i) => s + (p.xpts[i] || 0), 0);
-          const chk = checkMoveValidity(wk, p.fpl_id, inP.fpl_id);
-          return { p, outRem, delta: inRem - outRem, chk };
-        })
-        .sort((a, b) => (Number(!a.chk.ok) - Number(!b.chk.ok)) || (b.delta - a.delta));
-
-      document.getElementById('swapList').innerHTML = slots.map(({ p, outRem, delta, chk }) => {
-        const reason = chk.ok ? `ITB after: £${(chk.nb / 10).toFixed(1)}m` : chk.reason;
-        return `<button type="button" class="swap-item" data-out="${p.fpl_id}" data-in="${inP.fpl_id}" ${chk.ok ? '' : 'disabled'}>
-          <div><b>Sell ${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · £${p.price.toFixed(1)}m · ${outRem.toFixed(1)} pts · ${esc(reason)}</span></div>
-          <div class="pts">${delta >= 0 ? '+' : ''}${delta.toFixed(1)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${remLbl} Δ</span></div>
-        </button>`;
-      }).join('');
-      return;
-    }
-
-    const outP = pool.get(state.modalOutId);
-    if (!outP) return;
-    const outRem = remGws.reduce((s, i) => s + (outP.xpts[i] || 0), 0);
-    const sqSet = new Set(wk.squad);
-    const q = document.getElementById('swapSearch').value.trim().toLowerCase();
-
-    const list = [...pool.values()]
-      .filter(p => p.position === outP.position && !sqSet.has(p.fpl_id) && (!q || `${p.name} ${p.web_name} ${p.team} ${p.team_short}`.toLowerCase().includes(q)))
-      .map(p => ({ p, rem: remGws.reduce((s, i) => s + (p.xpts[i] || 0), 0), chk: checkMoveValidity(wk, outP.fpl_id, p.fpl_id) }))
-      .sort((a, b) => (b.rem - a.rem) || (a.p.price_t - b.p.price_t))
-      .slice(0, 60);
-
-    document.getElementById('swapList').innerHTML = list.map(({ p, rem, chk }) => {
-      const delta = rem - outRem;
-      const reason = chk.ok ? `ITB £${(chk.nb / 10).toFixed(1)}m` : chk.reason;
-      return `<button type="button" class="swap-item" data-out="${outP.fpl_id}" data-in="${p.fpl_id}" ${chk.ok ? '' : 'disabled'}>
-        <div><b>${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · £${p.price.toFixed(1)}m · ${esc(reason)}</span></div>
-        <div class="pts">${rem.toFixed(1)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${delta.toFixed(1)} ${remLbl} Δ</span></div>
+    document.getElementById('swapList').innerHTML = slots.map(({ p, outRem, delta, chk }) => {
+      const reason = chk.ok ? `ITB after: £${(chk.nb / 10).toFixed(1)}m` : chk.reason;
+      return `<button type="button" class="swap-item" data-out="${p.fpl_id}" data-in="${inP.fpl_id}" ${chk.ok ? '' : 'disabled'}>
+        <div><b>Sell ${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · £${p.price.toFixed(1)}m · ${outRem.toFixed(1)} pts · ${esc(reason)}</span></div>
+        <div class="pts">${delta >= 0 ? '+' : ''}${delta.toFixed(1)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${remLbl} Δ</span></div>
       </button>`;
-    }).join('') || '<div style="padding:20px;text-align:center;color:var(--ink-2)">No matching players</div>';
+    }).join('');
+    document.getElementById('swapModal').showModal();
   }
 
   // --- Event Wiring ---
@@ -2575,6 +2977,8 @@ OPTIMIZER_UI_JS = r'''
         state.budgetTenths = 1000;
         state.ft = 1;
         state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
+        state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
+        state.focusedOpenOutId = null;
         state.plans = {};
         state.activePlanKey = 'custom';
         state.selectedStep = 0;
@@ -2591,11 +2995,7 @@ OPTIMIZER_UI_JS = r'''
     }, 15);
   });
 
-  document.getElementById('btnOptions').addEventListener('click', () => {
-    state.drawerOpen = !state.drawerOpen;
-    updateControls();
-  });
-
+  document.getElementById('btnOptions').addEventListener('click', () => { state.drawerOpen = !state.drawerOpen; updateControls(); });
   document.getElementById('mtMinus').addEventListener('click', () => { if (state.mtIdx > 0) { state.mtIdx--; updateControls(); } });
   document.getElementById('mtPlus').addEventListener('click', () => { if (state.mtIdx < MT_STEPS.length - 1) { state.mtIdx++; updateControls(); } });
   document.getElementById('ftMinus').addEventListener('click', () => { if (state.ft > 0) { state.ft--; updateControls(); if (state.baseSquad) rebuildLedgerPlans(true); } });
@@ -2656,13 +3056,7 @@ OPTIMIZER_UI_JS = r'''
   document.getElementById('planChips').addEventListener('click', e => {
     const c = e.target.closest('button[data-plan]');
     if (!c) return;
-    const k = c.dataset.plan;
-    if (k === 'best' || k === 'noHit') {
-      // Load that optimizer plan into editable custom ledger too if user chooses it
-      state.activePlanKey = k;
-    } else {
-      state.activePlanKey = k;
-    }
+    state.activePlanKey = c.dataset.plan;
     renderWorkspace();
   });
 
@@ -2673,9 +3067,16 @@ OPTIMIZER_UI_JS = r'''
       cancelTransfer(Number(cancelBtn.dataset.cancelStep), Number(cancelBtn.dataset.cancelIdx));
       return;
     }
+    const undoOpen = e.target.closest('button[data-undo-open-step]');
+    if (undoOpen) {
+      e.stopPropagation();
+      undoPendingRemove(Number(undoOpen.dataset.undoOpenStep), Number(undoOpen.dataset.undoOpenId));
+      return;
+    }
     const card = e.target.closest('.gw-card[data-step]');
     if (!card) return;
     state.selectedStep = Number(card.dataset.step);
+    state.focusedOpenOutId = null;
     renderWorkspace();
   });
 
@@ -2692,31 +3093,57 @@ OPTIMIZER_UI_JS = r'''
     const b = e.target.closest('button[data-pos]');
     if (!b) return;
     state.topPos = b.dataset.pos;
+    state.topShowAll = false;
     syncSeg('topPosSeg', 'pos', state.topPos);
     const plan = state.plans[state.activePlanKey];
-    if (plan) renderTopPlayersTable(plan, plan.weeks[state.selectedStep]);
+    const hold = state.plans.hold || plan;
+    if (plan) renderPitchAndInspector(plan, plan.weeks[state.selectedStep], hold.weeks[state.selectedStep]);
+  });
+
+  document.getElementById('btnAffordable').addEventListener('click', () => {
+    state.topOnlyAffordable = !state.topOnlyAffordable;
+    state.topShowAll = false;
+    const plan = state.plans[state.activePlanKey];
+    const hold = state.plans.hold || plan;
+    if (plan) renderPitchAndInspector(plan, plan.weeks[state.selectedStep], hold.weeks[state.selectedStep]);
   });
 
   document.getElementById('topSortSeg').addEventListener('click', e => {
     const b = e.target.closest('button[data-sort]');
     if (!b) return;
-    state.topSort = b.dataset.sort;
-    syncSeg('topSortSeg', 'sort', state.topSort);
-    const plan = state.plans[state.activePlanKey];
-    if (plan) renderTopPlayersTable(plan, plan.weeks[state.selectedStep]);
+    setTopSort(b.dataset.sort);
   });
 
   document.getElementById('topSearch').addEventListener('input', e => {
     state.topQuery = e.target.value;
     const plan = state.plans[state.activePlanKey];
-    if (plan) renderTopPlayersTable(plan, plan.weeks[state.selectedStep]);
+    const hold = state.plans.hold || plan;
+    if (plan) renderPitchAndInspector(plan, plan.weeks[state.selectedStep], hold.weeks[state.selectedStep]);
+  });
+
+  document.getElementById('btnShowAllPlayers').addEventListener('click', () => {
+    state.topShowAll = true;
+    const plan = state.plans[state.activePlanKey];
+    const hold = state.plans.hold || plan;
+    if (plan) renderPitchAndInspector(plan, plan.weeks[state.selectedStep], hold.weeks[state.selectedStep]);
   });
 
   ws.addEventListener('click', e => {
+    const thSort = e.target.closest('button[data-th-sort]');
+    if (thSort) {
+      setTopSort(thSort.dataset.thSort);
+      return;
+    }
     const cancelBtn = e.target.closest('button[data-cancel-step]');
     if (cancelBtn) {
       e.stopPropagation();
       cancelTransfer(Number(cancelBtn.dataset.cancelStep), Number(cancelBtn.dataset.cancelIdx));
+      return;
+    }
+    const undoOpen = e.target.closest('button[data-undo-open-step]');
+    if (undoOpen) {
+      e.stopPropagation();
+      undoPendingRemove(Number(undoOpen.dataset.undoOpenStep), Number(undoOpen.dataset.undoOpenId));
       return;
     }
     const act = e.target.closest('button[data-act]');
@@ -2732,11 +3159,32 @@ OPTIMIZER_UI_JS = r'''
         if (state.forceSell.has(fid)) state.forceSell.delete(fid);
         else { state.forceSell.add(fid); state.locked.delete(fid); }
         renderWorkspace();
-      } else if (a === 'replace-out') {
-        openReplaceOutModal(fid);
+      } else if (a === 'remove-out') {
+        removePlayerFromStep(state.selectedStep, fid);
+      } else if (a === 'fill-open') {
+        fillOpenSlot(state.selectedStep, Number(act.dataset.openOut), fid);
       } else if (a === 'bring-in') {
         openBringInModal(fid);
+      } else if (a === 'focus-open') {
+        const outP = pool.get(fid);
+        state.focusedOpenOutId = fid;
+        state.inspectorTab = 'top';
+        if (outP) { state.topPos = outP.position; syncSeg('topPosSeg', 'pos', state.topPos); }
+        renderWorkspace();
       }
+      return;
+    }
+    // Clicking an empty '+ Add <POS>' slot card on the pitch or bench focuses it & opens All Players filtered to that position!
+    const openCard = e.target.closest('[data-open-slot="1"]');
+    if (openCard) {
+      const outId = Number(openCard.dataset.openOut);
+      const pos = openCard.dataset.pos;
+      state.focusedOpenOutId = outId;
+      state.inspectorTab = 'top';
+      state.topPos = pos;
+      state.topShowAll = false;
+      syncSeg('topPosSeg', 'pos', pos);
+      renderWorkspace();
       return;
     }
     const scBtn = e.target.closest('button.score[data-player]');
@@ -2750,7 +3198,6 @@ OPTIMIZER_UI_JS = r'''
     }
   });
 
-  document.getElementById('swapSearch').addEventListener('input', renderSwapModalList);
   document.getElementById('swapList').addEventListener('click', e => {
     const btn = e.target.closest('button.swap-item[data-in]');
     if (!btn || btn.disabled) return;
