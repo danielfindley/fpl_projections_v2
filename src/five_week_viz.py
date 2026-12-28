@@ -275,99 +275,206 @@ _HTML = r'''<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FPL 5-Gameweek Forecast</title>
+<title>FPL 5-Gameweek Forecast &amp; Transfer Planner</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
+:root{
+  --bg:#0b0e11;
+  --surface:#12161c;
+  --surface-2:#171c24;
+  --well:#0c1015;
+  --border:rgba(255,255,255,.075);
+  --border-strong:rgba(255,255,255,.14);
+  --ink:#f1f5f9;
+  --ink-2:#94a3b8;
+  --ink-3:#64748b;
+  --mint:#22c55e;
+  --mint-soft:rgba(34,197,94,.14);
+  --mint-line:rgba(34,197,94,.38);
+  --gold:#f59e0b;
+  --gold-soft:rgba(245,158,11,.14);
+  --rose:#f43f5e;
+  --rose-soft:rgba(244,63,94,.14);
+  --sky:#38bdf8;
+  --sky-soft:rgba(56,189,248,.14);
+  --radius-lg:16px;
+  --radius-md:12px;
+  --radius-sm:8px;
+  --font-sans:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --shadow-card:0 1px 0 rgba(255,255,255,.04) inset,0 12px 32px rgba(0,0,0,.28);
+}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-body{background:#0d1117;color:#c9d1d9;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;padding:20px 10px 40px}
-.shell{width:100%;max-width:1280px;margin:0 auto}
-.hero{text-align:center;margin-bottom:18px}
-.hero h1{font-size:22px;font-weight:700;color:#e6edf3;margin-bottom:4px}
-.hero p{font-size:13px;color:#8b949e;max-width:720px;margin:0 auto}
-.badge{display:inline-block;margin-top:8px;font-size:11px;color:#8b949e;background:#161b22;border:1px solid #21262d;border-radius:6px;padding:3px 10px}
-.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
-.stat{padding:10px 14px;background:#161b22;border:1px solid #21262d;border-radius:8px}
-.stat span{display:block;color:#8b949e;font-size:11px}
-.stat strong{display:block;font-size:16px;color:#e6edf3;margin-top:2px}
-.toolbar{display:grid;grid-template-columns:minmax(200px,1.5fr) repeat(3,minmax(140px,.7fr));gap:8px;margin-bottom:10px}
-.control{width:100%;height:32px;border-radius:6px;border:1px solid #30363d;background:#21262d;color:#c9d1d9;padding:0 10px;font:inherit;font-size:12px;outline:0}
-.control:focus{border-color:#58a6ff}
-.table-wrap{overflow:auto;border:1px solid #21262d;border-radius:8px;background:#0d1117;max-height:74vh}
+body{
+  background:var(--bg);
+  background-image:
+    radial-gradient(ellipse 75% 420px at 50% -80px,rgba(34,197,94,.085),transparent 70%),
+    radial-gradient(ellipse 45% 280px at 85% 0%,rgba(245,158,11,.045),transparent 70%);
+  background-repeat:no-repeat;
+  color:var(--ink);
+  font:400 14px/1.55 var(--font-sans);
+  padding:36px 24px 72px;
+  -webkit-font-smoothing:antialiased;
+}
+.shell{width:100%;max-width:1400px;margin:0 auto}
+
+/* Editorial Hero */
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center;margin-bottom:32px}
+.kicker{
+  display:inline-flex;align-items:center;gap:8px;
+  font:700 11px/1 var(--font-sans);letter-spacing:.14em;text-transform:uppercase;
+  color:var(--mint);background:var(--mint-soft);border:1px solid var(--mint-line);
+  padding:6px 13px;border-radius:999px;margin-bottom:14px;
+}
+.kicker::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--mint);box-shadow:0 0 8px var(--mint)}
+.hero h1{
+  font-size:clamp(26px,3.2vw,38px);font-weight:800;letter-spacing:-.035em;line-height:1.12;
+  color:#f8fafc;margin-bottom:10px;
+}
+.hero p{font-size:14.5px;color:var(--ink-2);max-width:680px;line-height:1.6}
+.hero p strong{color:var(--ink);font-weight:600}
+.badge{
+  display:inline-block;margin-top:12px;
+  font:500 11.5px/1 var(--font-mono);color:var(--ink-3);
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:999px;padding:6px 14px;
+}
+
+/* Summary KPIs (Forecast Tab) */
+.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:20px}
+.stat{
+  padding:16px 20px;background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius-md);box-shadow:var(--shadow-card);
+}
+.stat span{display:block;color:var(--ink-3);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.09em}
+.stat strong{display:block;font:700 20px/1.25 var(--font-mono);color:var(--ink);margin-top:6px;font-variant-numeric:tabular-nums}
+
+/* Forecast Filters & Table */
+.toolbar{display:grid;grid-template-columns:minmax(220px,1.6fr) repeat(3,minmax(150px,.7fr));gap:12px;margin-bottom:14px}
+.control{
+  width:100%;height:42px;border-radius:var(--radius-sm);
+  border:1px solid var(--border-strong);background:var(--surface);color:var(--ink);
+  padding:0 14px;font:500 13px var(--font-sans);outline:0;transition:border-color .15s,box-shadow .15s;
+}
+.control:focus{border-color:var(--mint);box-shadow:0 0 0 3px rgba(34,197,94,.12)}
+.table-wrap{
+  overflow:auto;border:1px solid var(--border);border-radius:var(--radius-lg);
+  background:var(--surface);max-height:74vh;box-shadow:var(--shadow-card);
+}
 table{width:100%;min-width:1180px;border-collapse:separate;border-spacing:0}
-th{position:sticky;top:0;z-index:3;background:#161b22;color:#8b949e;text-align:left;font-size:11px;font-weight:600;border-bottom:1px solid #30363d;padding:0}
-th button{all:unset;box-sizing:border-box;cursor:pointer;width:100%;padding:10px}
-th button:hover{color:#58a6ff}
-th.sorted button{color:#58a6ff}
-td{padding:9px 10px;border-bottom:1px solid #21262d;vertical-align:middle}
-tbody tr:hover td{background:#161b22}
-th:first-child,td:first-child{position:sticky;left:0;z-index:2;background:#0d1117}
-th:first-child{z-index:4;background:#161b22}
-tbody tr:hover td:first-child{background:#161b22}
-.player{display:flex;align-items:center;gap:10px;min-width:180px}
-.pos{display:grid;place-items:center;width:32px;height:22px;border-radius:4px;background:#21262d;color:#c9d1d9;font-size:10px;font-weight:700}
-.name{font-weight:600;color:#e6edf3}
-.team{font-size:11px;color:#8b949e}
-.gwcell{min-width:140px}
-.score{border:0;background:none;color:#e6edf3;font:700 16px/1 inherit;padding:0;cursor:pointer;border-bottom:1px dashed #484f58}
-.score:hover{color:#58a6ff;border-color:#58a6ff}
-.fixture{font-size:11px;color:#8b949e;margin-top:5px;max-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.subline{font-size:10px;color:#6e7681;margin-top:1px}
-.totals{background:#0f141b}
-.total-score{color:#f0883e}
-.empty{color:#484f58}
-.no-results{text-align:center;color:#8b949e;padding:40px!important}
-.legend{display:flex;justify-content:space-between;gap:16px;color:#8b949e;font-size:11px;margin-top:10px}
-.legend strong{color:#c9d1d9}
-dialog{width:min(700px,calc(100% - 24px));margin:auto;border:1px solid #30363d;border-radius:8px;background:#161b22;color:#c9d1d9;box-shadow:0 8px 24px rgba(0,0,0,.4)}
-dialog::backdrop{background:rgba(1,4,9,.75)}
-.modal-head{display:flex;justify-content:space-between;gap:16px;padding:14px 18px;border-bottom:1px solid #21262d}
-.modal-head h2{font-size:16px;color:#e6edf3}
-.modal-head p{color:#8b949e;font-size:12px;margin-top:2px}
-.close{border:1px solid #30363d;border-radius:6px;background:#21262d;color:#c9d1d9;width:30px;height:30px;font-size:18px;cursor:pointer}
-.close:hover{border-color:#58a6ff;color:#58a6ff}
-.modal-body{padding:16px 18px 18px}
-.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
-.metric{background:#0d1117;border:1px solid #21262d;border-radius:6px;padding:8px 10px}
-.metric span{display:block;color:#8b949e;font-size:10px}
-.metric strong{font-size:15px;color:#e6edf3}
-.chart{height:240px;margin:16px 0 6px}
+th{
+  position:sticky;top:0;z-index:3;background:var(--surface-2);color:var(--ink-3);
+  text-align:left;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;
+  border-bottom:1px solid var(--border-strong);padding:0;
+}
+th button{all:unset;box-sizing:border-box;cursor:pointer;width:100%;padding:13px 14px;transition:color .12s}
+th button:hover{color:var(--ink)}
+th.sorted button{color:var(--mint)}
+td{padding:12px 14px;border-bottom:1px solid var(--border);vertical-align:middle}
+tbody tr:hover td{background:rgba(255,255,255,.025)}
+th:first-child,td:first-child{position:sticky;left:0;z-index:2;background:var(--surface)}
+th:first-child{z-index:4;background:var(--surface-2)}
+tbody tr:hover td:first-child{background:#181e26}
+.player{display:flex;align-items:center;gap:12px;min-width:196px}
+.pos{
+  display:grid;place-items:center;width:36px;height:24px;border-radius:6px;
+  background:rgba(255,255,255,.06);color:var(--ink-2);font:700 10.5px/1 var(--font-mono);flex-shrink:0;
+}
+.pos.GK{background:rgba(192,132,252,.15);color:#d8b4fe}
+.pos.DEF{background:rgba(52,211,153,.14);color:#6ee7b7}
+.pos.MID{background:rgba(56,189,248,.14);color:#7dd3fc}
+.pos.FWD{background:rgba(251,191,36,.15);color:#fcd34d}
+.name{font-weight:700;color:var(--ink);font-size:13.5px;letter-spacing:-.01em}
+.team{font-size:11.5px;color:var(--ink-2);margin-top:1px}
+.gwcell{min-width:148px}
+.score{
+  border:0;background:none;color:var(--ink);
+  font:700 16px/1 var(--font-mono);font-variant-numeric:tabular-nums;
+  padding:0 0 2px;cursor:pointer;border-bottom:1px dashed rgba(255,255,255,.22);
+  transition:color .12s,border-color .12s;
+}
+.score:hover{color:var(--mint);border-color:var(--mint)}
+.fixture{font-size:11.5px;color:var(--ink-2);margin-top:6px;max-width:146px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.subline{font-size:10.5px;color:var(--ink-3);margin-top:2px;font-variant-numeric:tabular-nums}
+.totals{background:rgba(245,158,11,.035)}
+.total-score{color:var(--gold)}
+.empty{color:var(--ink-3)}
+.no-results{text-align:center;color:var(--ink-2);padding:48px!important}
+.legend{display:flex;justify-content:space-between;gap:16px;color:var(--ink-3);font-size:12px;margin-top:14px;padding:0 4px}
+.legend strong{color:var(--ink-2)}
+
+/* Glass Modals */
+dialog{
+  width:min(720px,calc(100% - 28px));margin:auto;
+  border:1px solid var(--border-strong);border-radius:var(--radius-lg);
+  background:var(--surface);color:var(--ink);
+  box-shadow:0 24px 64px rgba(0,0,0,.65);
+}
+dialog::backdrop{background:rgba(6,9,13,.78);backdrop-filter:blur(4px)}
+.modal-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;padding:20px 24px;border-bottom:1px solid var(--border)}
+.modal-head h2{font-size:18px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
+.modal-head p{color:var(--ink-2);font-size:12.5px;margin-top:3px}
+.close{
+  border:1px solid var(--border-strong);border-radius:8px;background:var(--surface-2);
+  color:var(--ink-2);width:34px;height:34px;font-size:18px;cursor:pointer;
+  display:grid;place-items:center;transition:all .15s;flex-shrink:0;
+}
+.close:hover{border-color:var(--mint);color:var(--ink)}
+.modal-body{padding:20px 24px 24px}
+.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.metric{background:var(--well);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px}
+.metric span{display:block;color:var(--ink-3);font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+.metric strong{display:block;font:700 16px/1.2 var(--font-mono);color:var(--ink);margin-top:4px}
+.chart{height:240px;margin:18px 0 8px}
 .chart svg{width:100%;height:100%;overflow:visible}
-.axis{stroke:#30363d;stroke-width:1}
-.bar{fill:#58a6ff;opacity:.85}
-.bar:hover{fill:#f0883e;opacity:1}
-.chart text{fill:#8b949e;font-size:10px}
-.roles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
-.role{border-radius:6px;padding:8px;background:#0d1117;border:1px solid #21262d}
-.role i{display:block;height:3px;border-radius:3px;margin-bottom:6px}
-.role span{color:#8b949e;font-size:10px}
-.role strong{display:block;color:#e6edf3}
-.method{margin-top:16px;padding-top:12px;border-top:1px solid #21262d;color:#8b949e;font-size:11px}
-@media(max-width:820px){.summary{grid-template-columns:repeat(2,1fr)}.toolbar{grid-template-columns:1fr 1fr}.toolbar input{grid-column:1/-1}.metrics,.roles{grid-template-columns:repeat(2,1fr)}.legend{display:block}.legend span{display:block;margin-top:4px}}
+.axis{stroke:rgba(255,255,255,.14);stroke-width:1}
+.bar{fill:var(--mint);opacity:.82;rx:2}
+.bar:hover{fill:var(--gold);opacity:1}
+.chart text{fill:var(--ink-3);font-size:10px;font-family:var(--font-mono)}
+.roles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:16px}
+.role{border-radius:var(--radius-sm);padding:10px 12px;background:var(--well);border:1px solid var(--border)}
+.role i{display:block;height:3px;border-radius:3px;margin-bottom:7px}
+.role span{color:var(--ink-3);font-size:10.5px}
+.role strong{display:block;font:700 15px/1.2 var(--font-mono);color:var(--ink);margin-top:2px}
+.method{margin-top:18px;padding-top:14px;border-top:1px solid var(--border);color:var(--ink-3);font-size:11.5px;line-height:1.55}
+@media(max-width:860px){
+  body{padding:20px 14px 48px}
+  .summary{grid-template-columns:repeat(2,1fr)}
+  .toolbar{grid-template-columns:1fr 1fr}
+  .toolbar input{grid-column:1/-1}
+  .metrics,.roles{grid-template-columns:repeat(2,1fr)}
+  .legend{display:block}
+  .legend span{display:block;margin-top:4px}
+}
 __OPTIMIZER_CSS__
 </style>
 </head>
 <body>
 <main class="shell">
   <header class="hero">
-    <h1>FPL 5-Gameweek Forecast</h1>
-    <p>Fixture-level projections with playing-time uncertainty carried forward. Click any points number to see its simulated distribution, or switch to <strong>My Team &amp; Optimizer</strong> to plan 1&ndash;5 week transfers.</p>
+    <div class="kicker">Premier League · 5-Gameweek Model</div>
+    <h1>FPL Forecast &amp; Transfer Planner</h1>
+    <p>Fixture-level Monte Carlo projections with playing-time uncertainty carried forward. Inspect any player&rsquo;s points distribution, or switch to <strong>My Team &amp; Planner</strong> to optimize transfers across 1&ndash;5 gameweeks.</p>
     <div class="badge" id="generatedBadge"></div>
     <nav class="page-tabs" aria-label="Views">
       <button type="button" class="page-tab active" data-tab="forecast">Forecast Table</button>
-      <button type="button" class="page-tab" data-tab="my-team">My Team &amp; Optimizer <span class="pill">1&ndash;5 GW</span></button>
+      <button type="button" class="page-tab" data-tab="my-team">My Team &amp; Planner <span class="pill">1&ndash;5 GW</span></button>
     </nav>
   </header>
   <section class="view-pane" id="paneForecast">
     <section class="summary" id="summary"></section>
     <section class="toolbar" aria-label="Table filters">
-      <input class="control" id="search" type="search" placeholder="Search player or team…">
-      <select class="control" id="teamFilter"><option value="">All teams</option></select>
+      <input class="control" id="search" type="search" placeholder="Search player or club…">
+      <select class="control" id="teamFilter"><option value="">All clubs</option></select>
       <select class="control" id="positionFilter"><option value="">All positions</option><option>GK</option><option>DEF</option><option>MID</option><option>FWD</option></select>
       <select class="control" id="fixtureFilter"><option value="">All fixtures</option></select>
     </section>
     <div class="table-wrap">
       <table><thead><tr id="headRow"><th data-key="name"><button>Player</button></th></tr></thead><tbody id="body"></tbody></table>
     </div>
-    <div class="legend"><span><strong id="visibleCount"></strong> players shown · Default sort: average xPts</span><span>Pts are unconditional: a zero-minute outcome is included in every distribution.</span></div>
+    <div class="legend"><span><strong id="visibleCount"></strong> players shown · Default sort: average xPts</span><span>Unconditional xPts: zero-minute outcomes are included in every distribution.</span></div>
   </section>
 __OPTIMIZER_HTML__
 </main>
@@ -379,14 +486,14 @@ __OPTIMIZER_HTML__
 <script>
 const report=JSON.parse(document.getElementById('reportData').textContent);const gws=report.meta.gameweeks;const byId=new Map(report.players.map(p=>[p.id,p]));let sortKey='avg',sortDir='desc';
 const fmt=n=>Number(n).toFixed(2);const pct=n=>`${Math.round(Number(n)*100)}%`;const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-document.getElementById('generatedBadge').textContent=`${report.meta.season} · ${report.meta.n_simulations.toLocaleString()} simulations`;
+document.getElementById('generatedBadge').textContent=`${report.meta.season} · ${report.meta.n_simulations.toLocaleString()} sims / fixture`;
 const selected=report.meta.model_metrics.selected||'direct horizon';const score=report.meta.model_metrics[selected]?.multiclass_log_loss;
-document.getElementById('summary').innerHTML=[['Window',`GW${gws[0]}–GW${gws.at(-1)}`],['Players',report.players.length],['Minutes model',selected==='durability'?'Durability selected':'Baseline selected'],['Holdout log loss',score==null?'—':Number(score).toFixed(3)]].map(([a,b])=>`<div class="stat"><span>${a}</span><strong>${b}</strong></div>`).join('');
-const head=document.getElementById('headRow');for(const gw of gws)head.insertAdjacentHTML('beforeend',`<th data-key="gw:${gw}"><button>GW${gw}</button></th>`);head.insertAdjacentHTML('beforeend','<th data-key="total"><button>5GW total</button></th><th data-key="avg"><button>Average</button></th>');
+document.getElementById('summary').innerHTML=[['Window',`GW${gws[0]}–GW${gws.at(-1)}`],['Players',report.players.length],['Minutes Model',selected==='durability'?'Durability':'Baseline'],['Holdout Log Loss',score==null?'—':Number(score).toFixed(3)]].map(([a,b])=>`<div class="stat"><span>${a}</span><strong>${b}</strong></div>`).join('');
+const head=document.getElementById('headRow');for(const gw of gws)head.insertAdjacentHTML('beforeend',`<th data-key="gw:${gw}"><button>GW${gw}</button></th>`);head.insertAdjacentHTML('beforeend','<th data-key="total"><button>5GW Total</button></th><th data-key="avg"><button>Avg / GW</button></th>');
 const teams=[...new Set(report.players.map(p=>p.team))].sort();document.getElementById('teamFilter').insertAdjacentHTML('beforeend',teams.map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join(''));
 document.getElementById('fixtureFilter').insertAdjacentHTML('beforeend',report.fixtures.map(f=>`<option value="${esc(f.id)}">${esc(f.label)}</option>`).join(''));
 function valueFor(p,key){if(key==='name')return p.name.toLowerCase();if(key==='total')return p.five_week_total;if(key==='avg')return p.average_xpts;if(key.startsWith('gw:'))return p.weeks[key.slice(3)]?.xpts??-999;return 0}
-function render(){const q=document.getElementById('search').value.trim().toLowerCase(),team=document.getElementById('teamFilter').value,pos=document.getElementById('positionFilter').value,fixture=document.getElementById('fixtureFilter').value;let rows=report.players.filter(p=>(!q||`${p.name} ${p.team}`.toLowerCase().includes(q))&&(!team||p.team===team)&&(!pos||p.position===pos)&&(!fixture||Object.values(p.weeks).some(w=>w.fixture_ids.includes(fixture))));rows.sort((a,b)=>{const av=valueFor(a,sortKey),bv=valueFor(b,sortKey),d=typeof av==='string'?av.localeCompare(bv):av-bv;return sortDir==='asc'?d:-d});document.querySelectorAll('th').forEach(th=>th.classList.toggle('sorted',th.dataset.key===sortKey));const body=document.getElementById('body');if(!rows.length){body.innerHTML=`<tr><td class="no-results" colspan="${gws.length+3}">No players match these filters.</td></tr>`}else body.innerHTML=rows.map(p=>{const weeks=gws.map(gw=>{const w=p.weeks[String(gw)];return w?`<td class="gwcell"><button class="score" data-player="${esc(p.id)}" data-scope="gw:${gw}">${fmt(w.xpts)}</button><div class="fixture" title="${esc(w.fixture)}">${esc(w.fixture)}</div><div class="subline">${pct(w.appearance)} play · ${Math.round(w.minutes)} xMin</div></td>`:'<td class="empty">—</td>'}).join('');const priceMeta=p.price!=null?` · £${Number(p.price).toFixed(1)}m`:'';return `<tr><td><div class="player"><span class="pos">${esc(p.position)}</span><div><div class="name">${esc(p.name)}</div><div class="team">${esc(p.team)}${priceMeta}</div></div></div></td>${weeks}<td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="total">${fmt(p.five_week_total)}</button><div class="subline">P30+ ${pct(p.total.upside)}</div></td><td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="average">${fmt(p.average_xpts)}</button><div class="subline">per GW</div></td></tr>`}).join('');document.getElementById('visibleCount').textContent=rows.length}
+function render(){const q=document.getElementById('search').value.trim().toLowerCase(),team=document.getElementById('teamFilter').value,pos=document.getElementById('positionFilter').value,fixture=document.getElementById('fixtureFilter').value;let rows=report.players.filter(p=>(!q||`${p.name} ${p.team}`.toLowerCase().includes(q))&&(!team||p.team===team)&&(!pos||p.position===pos)&&(!fixture||Object.values(p.weeks).some(w=>w.fixture_ids.includes(fixture))));rows.sort((a,b)=>{const av=valueFor(a,sortKey),bv=valueFor(b,sortKey),d=typeof av==='string'?av.localeCompare(bv):av-bv;return sortDir==='asc'?d:-d});document.querySelectorAll('th').forEach(th=>th.classList.toggle('sorted',th.dataset.key===sortKey));const body=document.getElementById('body');if(!rows.length){body.innerHTML=`<tr><td class="no-results" colspan="${gws.length+3}">No players match these filters.</td></tr>`}else body.innerHTML=rows.map(p=>{const weeks=gws.map(gw=>{const w=p.weeks[String(gw)];return w?`<td class="gwcell"><button class="score" data-player="${esc(p.id)}" data-scope="gw:${gw}">${fmt(w.xpts)}</button><div class="fixture" title="${esc(w.fixture)}">${esc(w.fixture)}</div><div class="subline">${pct(w.appearance)} play · ${Math.round(w.minutes)} xMin</div></td>`:'<td class="empty">—</td>'}).join('');const priceMeta=p.price!=null?` · £${Number(p.price).toFixed(1)}m`:'';return `<tr><td><div class="player"><span class="pos ${esc(p.position)}">${esc(p.position)}</span><div><div class="name">${esc(p.name)}</div><div class="team">${esc(p.team)}${priceMeta}</div></div></div></td>${weeks}<td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="total">${fmt(p.five_week_total)}</button><div class="subline">P30+ ${pct(p.total.upside)}</div></td><td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="average">${fmt(p.average_xpts)}</button><div class="subline">per GW</div></td></tr>`}).join('');document.getElementById('visibleCount').textContent=rows.length}
 document.querySelectorAll('th button').forEach(btn=>btn.addEventListener('click',()=>{const key=btn.parentElement.dataset.key;if(sortKey===key)sortDir=sortDir==='desc'?'asc':'desc';else{sortKey=key;sortDir=key==='name'?'asc':'desc'}render()}));document.querySelectorAll('.control').forEach(el=>el.addEventListener(el.tagName==='INPUT'?'input':'change',render));
 function metric(label,value){return `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`}
 function makeChart(d){const h=d.histogram;if(!h.length)return '';const W=650,H=235,pad={l:34,r:8,t:10,b:28},max=Math.max(...h.map(x=>x.probability),.01),bw=(W-pad.l-pad.r)/h.length;let bars=h.map((x,i)=>{const bh=(H-pad.t-pad.b)*x.probability/max,xx=pad.l+i*bw,yy=H-pad.b-bh;return `<rect class="bar" x="${xx+1}" y="${yy}" width="${Math.max(bw-2,1)}" height="${bh}"><title>${x.value} pts: ${pct(x.probability)}</title></rect>`}).join('');const step=Math.max(1,Math.ceil(h.length/9));let labels=h.map((x,i)=>i%step===0?`<text x="${pad.l+(i+.5)*bw}" y="${H-8}" text-anchor="middle">${x.value}</text>`:'').join('');return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Points probability distribution"><line class="axis" x1="${pad.l}" y1="${H-pad.b}" x2="${W-pad.r}" y2="${H-pad.b}"/>${bars}${labels}<text x="4" y="18">${pct(max)}</text></svg>`}

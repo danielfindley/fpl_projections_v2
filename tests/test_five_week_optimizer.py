@@ -120,6 +120,9 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="paneForecast"' in text
     assert 'id="paneMyTeam"' in text
     assert 'id="btnOptimize"' in text
+    assert 'id="maxTransfersSeg"' in text
+    assert 'id="inspectorTabs"' in text
+    assert 'id="itabTop"' in text
     assert not re.findall(r"__[A-Z0-9_]+__", text)
 
     node_script = r"""
@@ -215,7 +218,21 @@ for (const wk of plan.weeks) {
   if (wk.ftAfter > 5 || wk.ftAfter < 1) throw new Error('Bad FT rollover: ' + wk.ftAfter);
 }
 if (plan.weeks[0].squad.includes(35)) throw new Error('ForceSell violated in GW1');
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits }));
+
+// 4. Overall total-transfer cap across 5 GWs (e.g. maxTotalTransfers = 2)
+const capped = S.optimizeTransferPlan(pool, initSq, 50, 2, [0, 1, 2, 3, 4], {
+  maxTotalTransfers: 2,
+  maxTotalHits: 0,
+  useBench: true,
+});
+if (!capped) throw new Error('Capped transfer plan failed');
+if (capped.totalTransfers > 2) throw new Error('Exceeded maxTotalTransfers: ' + capped.totalTransfers);
+if (capped.totalEff <= hold.totalEff) throw new Error('Expected capped plan to beat hold');
+for (const wk of capped.weeks) {
+  checkSquad(wk.squad, null);
+  if (wk.bankAfter < 0) throw new Error('Negative bank on capped plan');
+}
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],
