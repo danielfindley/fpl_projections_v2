@@ -1536,8 +1536,8 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
         for (const gi of remGws) s += p.xpts[gi] || 0;
         return { p, s };
       });
-      const top = [...scored].sort((a, b) => b.s - a.s).slice(0, pos === 'GK' ? 7 : 13);
-      const cheap = [...scored].sort((a, b) => (a.p.price_t - b.p.price_t) || (b.s - a.s)).slice(0, 4);
+      const top = [...scored].sort((a, b) => b.s - a.s).slice(0, pos === 'GK' ? 6 : 11);
+      const cheap = [...scored].sort((a, b) => (a.p.price_t - b.p.price_t) || (b.s - a.s)).slice(0, pos === 'GK' ? 2 : 3);
       const m = new Map();
       for (const x of [...top, ...cheap]) m.set(x.p.fpl_id, x.p);
       out[pos] = [...m.values()];
@@ -1685,21 +1685,15 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
       }
 
       if (maxPerGw >= 2 && remBudget >= 2 && st.hitsUsed + Math.max(0, 2 - st.ft) <= maxTotalHits) {
-        const slotMeta = [];
+        // Cover ALL non-locked squad slots (no blind spots!)
+        const outSlots = [];
         for (let i = 0; i < 15; i++) {
-          const id = sq[i];
-          if (lockedSet.has(id)) continue;
-          const p = pool.get(id);
-          let rem = 0;
-          for (const rgi of remGws) rem += p.xpts[rgi] || 0;
-          slotMeta.push({ i, p, rem, forced: forceSellSet.has(id) ? 1 : 0 });
+          if (!lockedSet.has(sq[i])) outSlots.push(i);
         }
-        const outSlotsSet = new Set();
-        for (const x of [...slotMeta].sort((a, b) => (b.forced - a.forced) || (a.rem - b.rem)).slice(0, 7)) outSlotsSet.add(x.i);
-        for (const x of [...slotMeta].sort((a, b) => b.p.price_t - a.p.price_t).slice(0, 4)) outSlotsSet.add(x.i);
-        const outSlots = [...outSlotsSet].sort((a, b) => a - b);
 
         const twoMoves = [];
+        const scIds = {};
+        for (const pos of POS_ORDER) scIds[pos] = new Set(sc[pos].map(p => p.fpl_id));
         for (let a = 0; a < outSlots.length; a++) {
           const i = outSlots[a];
           const out1 = pool.get(sq[i]);
@@ -1743,9 +1737,38 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
             workIdx[i] = out1Idx;
           }
         }
+        // Also guarantee top independent 1-moves (from full cands) are paired together
+        const topOneLim = Math.min(10, oneMoves.length);
+        for (let a = 0; a < topOneLim; a++) {
+          const m1 = oneMoves[a];
+          const out1 = pool.get(m1.outId), in1 = pool.get(m1.inId);
+          for (let b = a + 1; b < topOneLim; b++) {
+            const m2 = oneMoves[b];
+            if (m2.i === m1.i || m2.inId === m1.inId) continue;
+            const i = m1.i < m2.i ? m1.i : m2.i;
+            const j = m1.i < m2.i ? m2.i : m1.i;
+            const p1 = m1.i < m2.i ? { out: out1, inP: in1 } : { out: pool.get(m2.outId), inP: pool.get(m2.inId) };
+            const p2 = m1.i < m2.i ? { out: pool.get(m2.outId), inP: pool.get(m2.inId) } : { out: out1, inP: in1 };
+            if (scIds[p1.out.position].has(p1.inP.fpl_id) && scIds[p2.out.position].has(p2.inP.fpl_id)) continue;
+            const nb = st.bank + p1.out.price_t + p2.out.price_t - p1.inP.price_t - p2.inP.price_t;
+            if (nb < 0) continue;
+            const t1 = p1.inP.club_id, t2 = p2.inP.club_id;
+            const c1Base = cc[t1] - (p1.out.club_id === t1 ? 1 : 0) - (p2.out.club_id === t1 ? 1 : 0) + 1;
+            if (c1Base > 3) continue;
+            if (t2 === t1) { if (c1Base + 1 > 3) continue; }
+            else if (cc[t2] - (p1.out.club_id === t2 ? 1 : 0) - (p2.out.club_id === t2 ? 1 : 0) + 1 > 3) continue;
+            workIdx[i] = p1.inP.idx;
+            workIdx[j] = p2.inP.idx;
+            const fBonus = (step === 0 ? ((forceSellSet.has(p1.out.fpl_id) ? 50 : 0) + (forceSellSet.has(p2.out.fpl_id) ? 50 : 0)) : 0);
+            const la = lookaheadFast(workIdx, step) + fBonus - (st.soldEver.has(p1.inP.fpl_id) ? 0.8 : 0) - (st.soldEver.has(p2.inP.fpl_id) ? 0.8 : 0);
+            workIdx[i] = p1.out.idx;
+            workIdx[j] = p2.out.idx;
+            twoMoves.push({ i, j, out1Id: p1.out.fpl_id, in1Id: p1.inP.fpl_id, in1Idx: p1.inP.idx, out2Id: p2.out.fpl_id, in2Id: p2.inP.fpl_id, in2Idx: p2.inP.idx, nb, la });
+          }
+        }
         twoMoves.sort((a, b) => b.la - a.la);
         const topTwo = [];
-        for (let m = 0; m < Math.min(10, twoMoves.length); m++) {
+        for (let m = 0; m < Math.min(14, twoMoves.length); m++) {
           const t = twoMoves[m];
           const nsq = [...sq];
           nsq[t.i] = t.in1Id;
@@ -1755,7 +1778,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           nIdx[t.j] = t.in2Idx;
           const moves = [{ outId: t.out1Id, inId: t.in1Id }, { outId: t.out2Id, inId: t.in2Id }];
           consider(st, nsq, nIdx, moves, t.nb);
-          if (m < 4) topTwo.push({ nsq, nIdx, moves, nb: t.nb });
+          if (m < 5) topTwo.push({ nsq, nIdx, moves, nb: t.nb });
         }
 
         if (maxPerGw >= 3 && remBudget >= 3 && st.hitsUsed + Math.max(0, 3 - st.ft) <= maxTotalHits && topTwo.length > 0) {
