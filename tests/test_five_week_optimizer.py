@@ -120,9 +120,10 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="paneForecast"' in text
     assert 'id="paneMyTeam"' in text
     assert 'id="btnOptimize"' in text
-    assert 'id="maxTransfersSeg"' in text
+    assert 'id="maxTransfersStepper"' in text
     assert 'id="inspectorTabs"' in text
     assert 'id="itabTop"' in text
+    assert '[hidden]{display:none!important}' in text
     assert not re.findall(r"__[A-Z0-9_]+__", text)
 
     node_script = r"""

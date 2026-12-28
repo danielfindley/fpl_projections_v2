@@ -1,15 +1,15 @@
 """Interactive 'My Team & 1-5 Week Planner' tab assets for five-week.html.
 
-Provides editorial CSS, HTML markup, and a self-contained client-side JavaScript
-FPL transfer, lineup, captaincy, and wildcard/free-hit optimizer that operates
-directly on the embedded ``reportData`` JSON payload in ``five-week.html``.
+Provides calm, spacious editorial CSS, HTML markup, and a self-contained
+client-side JavaScript FPL transfer, lineup, captaincy, and wildcard/free-hit
+optimizer operating directly on ``reportData``.
 """
 from __future__ import annotations
 
 DEFAULT_FPL_WORKER_URL = "https://danielfindley-chatbot.danielfindley.workers.dev"
 
 OPTIMIZER_CSS = r'''
-/* === Top View Switcher (Floating Segmented Dock) === */
+/* === Top View Switcher === */
 .page-tabs{
   display:inline-flex;justify-content:center;gap:4px;margin:20px 0 4px;
   padding:5px;background:var(--surface);border:1px solid var(--border);
@@ -30,19 +30,19 @@ OPTIMIZER_CSS = r'''
   font:700 10px/1 var(--font-mono);padding:3px 7px;border-radius:999px;
   background:var(--mint-soft);color:var(--mint);letter-spacing:.03em;
 }
-.view-pane[hidden]{display:none}
 
-/* === Command Studio Panel === */
+/* === Calm Command Dock === */
 .opt-panel{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);
-  padding:24px 28px;margin-bottom:22px;box-shadow:var(--shadow-card);
+  padding:22px 26px;margin-bottom:24px;box-shadow:var(--shadow-card);
 }
-.opt-top{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
-.opt-id-group{display:flex;gap:8px;align-items:center;flex:1 1 300px;max-width:440px}
+.opt-top{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:center;justify-content:space-between}
+.opt-id-wrap{display:flex;flex-wrap:wrap;gap:10px;align-items:center;flex:1 1 360px}
+.opt-id-group{display:flex;gap:8px;align-items:center;flex:1 1 240px;max-width:340px}
 .opt-id-group input{
-  flex:1;height:44px;border-radius:10px;border:1px solid var(--border-strong);
-  background:var(--well);color:var(--ink);padding:0 15px;
-  font:600 14px var(--font-mono);outline:0;transition:border-color .15s,box-shadow .15s;
+  flex:1;height:42px;border-radius:10px;border:1px solid var(--border-strong);
+  background:var(--well);color:var(--ink);padding:0 14px;
+  font:600 13.5px var(--font-mono);outline:0;transition:border-color .15s,box-shadow .15s;
 }
 .opt-id-group input::placeholder{font-family:var(--font-sans);font-weight:500;color:var(--ink-3)}
 .opt-id-group input:focus{border-color:var(--mint);box-shadow:0 0 0 3px rgba(34,197,94,.12)}
@@ -55,50 +55,48 @@ OPTIMIZER_CSS = r'''
 }
 .btn:hover{border-color:rgba(255,255,255,.26);background:#1e2530;color:#fff}
 .btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
-.btn-ghost{background:transparent;border-color:var(--border);color:var(--ink-2)}
-.btn-ghost:hover{border-color:var(--border-strong);background:rgba(255,255,255,.04);color:var(--ink)}
+.btn-link{
+  border:0;background:transparent;color:var(--ink-2);font:600 12.5px/1 var(--font-sans);
+  padding:8px 6px;cursor:pointer;text-decoration:underline;text-underline-offset:4px;
+  text-decoration-color:rgba(255,255,255,.2);transition:color .14s;
+}
+.btn-link:hover{color:var(--ink);text-decoration-color:var(--mint)}
 .btn-accent{background:#f1f5f9;border-color:#f1f5f9;color:#0b0e11;font-weight:700}
 .btn-accent:hover{background:#fff;border-color:#fff;color:#0b0e11;transform:translateY(-1px)}
 .btn-sm{height:32px;padding:0 12px;font-size:12px;border-radius:8px}
-.opt-top-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn-quiet{
+  height:40px;padding:0 14px;border-radius:10px;border:1px solid var(--border);
+  background:transparent;color:var(--ink-2);font:600 12.5px/1 var(--font-sans);
+  cursor:pointer;display:inline-flex;align-items:center;gap:7px;transition:all .14s;
+}
+.btn-quiet:hover{border-color:var(--border-strong);color:var(--ink);background:rgba(255,255,255,.03)}
+.btn-quiet.open{border-color:var(--border-strong);background:var(--surface-2);color:#fff}
+.btn-quiet .dot{width:6px;height:6px;border-radius:50%;background:var(--mint)}
 
-.opt-status{font-size:13px;color:var(--ink-2);margin-top:12px;min-height:20px;line-height:1.45}
+/* Compact Right-Aligned Team Identity Pill */
+.team-pill{
+  display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;
+  padding:8px 14px;border-radius:10px;background:var(--well);
+  border:1px solid var(--border);font-size:12.5px;color:var(--ink-2);
+}
+.team-pill strong{color:#fff;font-size:13.5px;font-weight:700}
+.team-pill b{color:var(--ink);font-family:var(--font-mono);font-weight:600}
+.team-pill .sep{color:var(--ink-3)}
+
+.opt-status{font-size:12.5px;color:var(--ink-2);margin-top:12px;line-height:1.45}
 .opt-status b{color:var(--ink)}
 .opt-status.err{color:var(--rose)}
 .opt-status.ok{color:#4ade80}
 
-/* Team Identity Ribbon */
-.team-banner{
-  display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between;
-  margin-top:18px;padding:14px 18px;border-radius:12px;
-  background:linear-gradient(90deg,rgba(34,197,94,.08),rgba(255,255,255,.02) 60%);
-  border:1px solid rgba(34,197,94,.2);
-}
-.team-id-left{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline}
-.team-banner strong{color:#fff;font-size:16px;font-weight:800;letter-spacing:-.02em}
-.team-meta{color:var(--ink-2);font-size:12.5px}
-.team-meta b{color:var(--ink);font-family:var(--font-mono);font-weight:600}
-.team-fin{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.fin-pill{
-  display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:8px;
-  background:var(--well);border:1px solid var(--border);font-size:12px;color:var(--ink-2);
-}
-.fin-pill b{font-family:var(--font-mono);color:var(--ink)}
-.fin-pill input{
-  width:56px;border:0;border-bottom:1px dashed var(--border-strong);background:transparent;
-  color:var(--mint);font:700 12.5px var(--font-mono);outline:0;text-align:right;padding:1px 2px;
-}
-.fin-pill input:focus{border-bottom-color:var(--mint)}
-
-/* Clean Pill Optimizer Controls Dock */
+/* Single Calm Planner Controls Row */
 .opt-controls{
-  display:flex;flex-wrap:wrap;gap:16px 22px;align-items:flex-end;
-  margin-top:20px;padding-top:20px;border-top:1px solid var(--border);
+  display:flex;flex-wrap:wrap;gap:14px 20px;align-items:flex-end;
+  margin-top:18px;padding-top:18px;border-top:1px solid var(--border);
 }
 .ctl-group{display:flex;flex-direction:column;gap:7px}
 .ctl-label{
-  font:700 10.5px/1 var(--font-sans);text-transform:uppercase;
-  letter-spacing:.1em;color:var(--ink-3);
+  font:700 10px/1 var(--font-sans);text-transform:uppercase;
+  letter-spacing:.11em;color:var(--ink-3);
 }
 .seg{
   display:inline-flex;padding:3px;border:1px solid var(--border);
@@ -114,40 +112,75 @@ OPTIMIZER_CSS = r'''
   background:var(--surface-2);color:#fff;
   box-shadow:0 1px 0 rgba(255,255,255,.08) inset,0 2px 8px rgba(0,0,0,.35);
 }
-.seg.mono button{font-family:var(--font-mono);padding:0 11px;font-size:12px}
+.seg.mono button{font-family:var(--font-mono);font-size:12px}
+
+/* Compact Stepper Capsule (replaces noisy 6-7 number button rows) */
+.stepper{
+  display:inline-flex;align-items:center;height:40px;padding:3px;
+  border:1px solid var(--border);border-radius:10px;background:var(--well);
+}
+.stepper button{
+  width:32px;height:32px;border:0;border-radius:7px;background:transparent;
+  color:var(--ink-2);font:700 15px/1 var(--font-mono);cursor:pointer;
+  display:grid;place-items:center;transition:all .12s;
+}
+.stepper button:hover{background:var(--surface-2);color:#fff}
+.stepper button:disabled{opacity:.3;cursor:not-allowed}
+.stepper .val{
+  min-width:54px;text-align:center;font:700 13px/1 var(--font-mono);
+  color:#fff;padding:0 6px;user-select:none;
+}
 .num-input{
-  width:96px;height:40px;border-radius:10px;border:1px solid var(--border-strong);
-  background:var(--well);color:var(--ink);padding:0 12px;
-  font:700 13.5px var(--font-mono);outline:0;
+  width:88px;height:38px;border-radius:9px;border:1px solid var(--border-strong);
+  background:var(--well);color:var(--ink);padding:0 11px;
+  font:700 13px var(--font-mono);outline:0;
 }
 .num-input:focus{border-color:var(--mint)}
+
 .opt-run-wrap{margin-left:auto;display:flex;gap:10px;align-items:center}
 .btn-optimize{
-  height:44px;padding:0 26px;font:800 14px/1 var(--font-sans);letter-spacing:-.01em;
-  border-radius:11px;background:var(--mint);border:1px solid #4ade80;color:#052e16;
-  box-shadow:0 8px 24px rgba(34,197,94,.25);cursor:pointer;
+  height:42px;padding:0 24px;font:800 13.5px/1 var(--font-sans);letter-spacing:-.01em;
+  border-radius:10px;background:var(--mint);border:1px solid #4ade80;color:#052e16;
+  box-shadow:0 8px 22px rgba(34,197,94,.22);cursor:pointer;transition:all .15s ease;
 }
-.btn-optimize:hover{background:#4ade80;border-color:#86efac;color:#052e16;transform:translateY(-1px);box-shadow:0 12px 28px rgba(34,197,94,.32)}
+.btn-optimize:hover{background:#4ade80;border-color:#86efac;color:#052e16;transform:translateY(-1px);box-shadow:0 12px 26px rgba(34,197,94,.3)}
+.btn-optimize:disabled{opacity:.55;transform:none;cursor:not-allowed}
 
-/* === Editorial KPI Strip === */
-.opt-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:20px}
+/* Collapsible Advanced Options Drawer */
+.opt-drawer{
+  display:flex;flex-wrap:wrap;gap:16px 24px;align-items:flex-end;
+  margin-top:16px;padding:16px 18px;border-radius:12px;
+  background:var(--well);border:1px solid var(--border);
+}
+
+/* === Calm Summary Strip (Hold) & 3-Card Hero Strip (Optimized) === */
+.hold-strip{
+  display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px 24px;
+  padding:16px 22px;margin-bottom:20px;border-radius:14px;
+  background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-card);
+}
+.hold-strip .hs-main{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.hold-strip .hs-label{font:700 11px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.1em;color:var(--ink-3)}
+.hold-strip .hs-val{font:700 24px/1 var(--font-mono);color:var(--gold)}
+.hold-strip .hs-sub{font-size:13px;color:var(--ink-2)}
+
+.opt-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:20px}
 .opt-kpi{
-  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);
-  padding:20px 22px;box-shadow:var(--shadow-card);position:relative;overflow:hidden;
+  background:var(--surface);border:1px solid var(--border);border-radius:14px;
+  padding:20px 24px;box-shadow:var(--shadow-card);
 }
 .opt-kpi span{display:block;font:700 10.5px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.1em;color:var(--ink-3)}
 .opt-kpi strong{
   display:block;font:700 28px/1.15 var(--font-mono);color:#fff;
-  margin-top:9px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;
+  margin-top:8px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;
 }
-.opt-kpi small{display:block;font-size:12px;color:var(--ink-2);margin-top:6px}
-.opt-kpi.gain{border-color:rgba(34,197,94,.28);background:linear-gradient(180deg,rgba(34,197,94,.07),var(--surface) 75%)}
+.opt-kpi small{display:block;font-size:12.5px;color:var(--ink-2);margin-top:5px}
+.opt-kpi.gain{border-color:rgba(34,197,94,.28);background:linear-gradient(180deg,rgba(34,197,94,.08),var(--surface) 75%)}
 .opt-kpi.gain strong{color:#4ade80}
 .opt-kpi.gold strong{color:var(--gold)}
-.opt-kpi.warn strong{color:var(--gold)}
 
 /* === Plan Switcher + Week Timeline === */
-.plan-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}
+.plan-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}
 .plan-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .chip{
   border:1px solid var(--border-strong);background:var(--surface);color:var(--ink-2);
@@ -157,7 +190,7 @@ OPTIMIZER_CSS = r'''
 .chip:hover{color:var(--ink);border-color:rgba(255,255,255,.25)}
 .chip.on{background:var(--mint-soft);border-color:var(--mint-line);color:#4ade80}
 
-.timeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:22px}
+.timeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:24px}
 .gw-card{
   background:var(--surface);border:1px solid var(--border);border-radius:14px;
   padding:16px 18px;cursor:pointer;text-align:left;position:relative;overflow:hidden;
@@ -166,49 +199,46 @@ OPTIMIZER_CSS = r'''
 .gw-card:hover{border-color:var(--border-strong);transform:translateY(-1px)}
 .gw-card.active{
   border-color:var(--mint-line);
-  background:linear-gradient(180deg,rgba(34,197,94,.11),var(--surface) 72%);
+  background:linear-gradient(180deg,rgba(34,197,94,.11),var(--surface) 75%);
 }
-.gw-card.active::before{
-  content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--mint);
-}
-.gw-card-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
-.gw-card-head b{font:800 14px/1 var(--font-sans);letter-spacing:-.01em;color:#fff}
+.gw-card.active::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--mint)}
+.gw-card-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:7px}
+.gw-card-head b{font:800 14px/1 var(--font-sans);color:#fff}
 .gw-card-pts{font:700 18px/1 var(--font-mono);color:var(--gold);font-variant-numeric:tabular-nums}
-.gw-card-pts small{font:600 10px/1 var(--font-sans);color:var(--ink-3);text-transform:uppercase;margin-left:3px}
-.gw-card-cap{font-size:12px;color:var(--ink-2);margin-bottom:10px}
+.gw-card-cap{font-size:12px;color:var(--ink-2);margin-bottom:8px}
 .gw-card-cap strong{color:var(--ink);font-weight:700}
 .gw-move{
-  font-size:12px;padding:6px 9px;border-radius:8px;background:var(--well);
-  border:1px solid var(--border);margin-top:6px;line-height:1.4;
+  font-size:12px;padding:5px 8px;border-radius:7px;background:var(--well);
+  border:1px solid var(--border);margin-top:5px;line-height:1.35;
   display:flex;flex-wrap:wrap;align-items:center;gap:4px;
 }
 .gw-move .out{color:#fb7185;font-weight:600}
 .gw-move .in{color:#4ade80;font-weight:700}
-.gw-move .tag{margin-left:auto;padding:2px 6px;border-radius:5px;font:700 10px/1 var(--font-mono)}
+.gw-move .tag{margin-left:auto;padding:2px 5px;border-radius:4px;font:700 9.5px/1 var(--font-mono)}
 .gw-move .tag.ft{background:var(--mint-soft);color:#4ade80}
 .gw-move .tag.hit{background:var(--rose-soft);color:#fb7185}
-.gw-roll{font-size:12px;color:var(--ink-3);font-style:italic;margin-top:4px}
+.gw-roll{font-size:12px;color:var(--ink-3);margin-top:4px}
 
-/* === Asymmetric Studio Workspace: Pitch (Left) + Dual-Tab Inspector (Right) === */
-.pitch-layout{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1.08fr);gap:22px;align-items:start}
+/* === Studio Workspace: Pitch (Left) + Clean 4-Column Inspector (Right) === */
+.pitch-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.95fr);gap:24px;align-items:start}
 .pitch-box,.squad-panel{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);
-  padding:22px 24px;box-shadow:var(--shadow-card);
+  padding:24px 26px;box-shadow:var(--shadow-card);
 }
-.pitch-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.pitch-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:18px;flex-wrap:wrap}
 .pitch-head h3{font:800 16px/1.2 var(--font-sans);letter-spacing:-.02em;color:#fff}
 .pitch-meta{font-size:12.5px;color:var(--ink-2)}
 .pitch-meta b{color:var(--gold);font-family:var(--font-mono)}
 
 /* Stadium Pitch */
 .fh-pitch{
-  position:relative;border-radius:14px;padding:22px 12px 24px;
+  position:relative;border-radius:14px;padding:24px 12px 26px;
   background:
     radial-gradient(ellipse 90% 55% at 50% 8%,rgba(52,211,153,.16),transparent 65%),
     repeating-linear-gradient(180deg,#123523 0,#123523 48px,#0f2d1e 48px,#0f2d1e 96px);
   border:1px solid rgba(52,211,153,.24);
   box-shadow:inset 0 0 40px rgba(0,0,0,.35);
-  overflow:hidden;display:flex;flex-direction:column;gap:18px;
+  overflow:hidden;display:flex;flex-direction:column;gap:20px;
 }
 .fh-lines{position:absolute;inset:12px;border:1px solid rgba(255,255,255,.13);border-radius:6px;pointer-events:none}
 .fh-half{position:absolute;left:0;right:0;top:50%;border-top:1px solid rgba(255,255,255,.13)}
@@ -235,7 +265,6 @@ OPTIMIZER_CSS = r'''
 .fh-flag{
   position:absolute;left:-5px;top:-4px;width:17px;height:17px;border-radius:999px;
   background:var(--rose);color:#fff;font:800 10px/1 var(--font-sans);display:grid;place-items:center;
-  box-shadow:0 2px 6px rgba(0,0,0,.5);
 }
 .fh-flag.warn{background:var(--gold);color:#0b0e11}
 .fh-card-plate{
@@ -256,10 +285,9 @@ OPTIMIZER_CSS = r'''
   background:rgba(255,255,255,.06);padding:2px 5px;font-variant-numeric:tabular-nums;
 }
 
-/* Dugout Bench */
 .fh-bench-label{
   font:700 10.5px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.1em;
-  color:var(--ink-3);margin:18px 2px 10px;display:flex;justify-content:space-between;align-items:center;
+  color:var(--ink-3);margin:20px 2px 10px;display:flex;justify-content:space-between;align-items:center;
 }
 .fh-bench{
   display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;
@@ -267,28 +295,26 @@ OPTIMIZER_CSS = r'''
 }
 .fh-bench .fh-p{width:auto;max-width:none}
 
-/* === Right Inspector Panel (My Squad / Top Players Toggle) === */
+/* === Clean 4-Column Right Inspector (My Squad / Top Players Toggle) === */
 .inspector-head{
   display:flex;justify-content:space-between;align-items:center;gap:12px;
-  margin-bottom:14px;flex-wrap:wrap;
+  margin-bottom:16px;flex-wrap:wrap;
 }
 .inspector-tabs{
   display:inline-flex;padding:3px;border-radius:10px;background:var(--well);
   border:1px solid var(--border);gap:2px;
 }
 .inspector-tab{
-  border:0;background:transparent;color:var(--ink-2);padding:8px 14px;
-  border-radius:7px;font:700 12.5px/1 var(--font-sans);cursor:pointer;
+  border:0;background:transparent;color:var(--ink-2);padding:9px 16px;
+  border-radius:7px;font:700 13px/1 var(--font-sans);cursor:pointer;
   transition:all .14s ease;white-space:nowrap;
 }
 .inspector-tab:hover{color:var(--ink)}
 .inspector-tab.on{background:var(--surface-2);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 
-.top-filters{
-  display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;
-}
+.top-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
 .top-search{
-  flex:1 1 150px;height:34px;border-radius:8px;border:1px solid var(--border-strong);
+  flex:1 1 140px;height:34px;border-radius:8px;border:1px solid var(--border-strong);
   background:var(--well);color:var(--ink);padding:0 11px;font:500 12.5px var(--font-sans);outline:0;
 }
 .top-search:focus{border-color:var(--mint)}
@@ -301,58 +327,59 @@ OPTIMIZER_CSS = r'''
 .mini-seg button.on{background:var(--surface-2);color:#fff}
 
 .squad-table-wrap{
-  overflow:auto;max-height:600px;border:1px solid var(--border);
+  overflow-y:auto;max-height:610px;border:1px solid var(--border);
   border-radius:12px;background:var(--well);
 }
-.squad-tbl{width:100%;min-width:460px;border-collapse:collapse;font-size:12.5px}
+.squad-tbl{width:100%;border-collapse:collapse;font-size:13px}
 .squad-tbl th{
   position:sticky;top:0;z-index:2;background:var(--surface-2);color:var(--ink-3);
   font:700 10px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.08em;
-  padding:11px 8px;border-bottom:1px solid var(--border-strong);text-align:right;
+  padding:12px 12px;border-bottom:1px solid var(--border-strong);text-align:right;
 }
-.squad-tbl th:first-child{text-align:left;padding-left:12px}
+.squad-tbl th:first-child{text-align:left;padding-left:14px}
 .squad-tbl th.cur-gw{color:var(--mint)}
 .squad-tbl td{
-  padding:9.5px 8px;border-bottom:1px solid var(--border);text-align:right;
+  padding:11px 12px;border-bottom:1px solid var(--border);text-align:right;
   font-variant-numeric:tabular-nums;vertical-align:middle;
 }
-.squad-tbl td:first-child{text-align:left;padding-left:12px}
-.squad-tbl td.cur-gw{background:rgba(34,197,94,.055)}
+.squad-tbl td:first-child{text-align:left;padding-left:14px}
+.squad-tbl tbody tr:last-child td{border-bottom:0}
 .squad-tbl tbody tr:hover td{background:rgba(255,255,255,.03)}
-.squad-tbl .p-cell{display:flex;align-items:center;gap:9px}
-.p-name-main{font-weight:700;color:var(--ink);font-size:13px;line-height:1.25}
-.p-name-sub{font-size:11px;color:var(--ink-3);margin-top:1px;font-family:var(--font-mono)}
+.squad-tbl .p-cell{display:flex;align-items:center;gap:10px}
+.p-name-main{font-weight:700;color:var(--ink);font-size:13.5px;line-height:1.25}
+.p-name-sub{font-size:11.5px;color:var(--ink-3);margin-top:2px;font-family:var(--font-mono)}
 .pos-tag{
-  display:inline-grid;place-items:center;width:31px;height:20px;border-radius:5px;
-  font:700 9.5px/1 var(--font-mono);flex-shrink:0;
+  display:inline-grid;place-items:center;width:32px;height:21px;border-radius:5px;
+  font:700 10px/1 var(--font-mono);flex-shrink:0;
 }
 .pos-tag.GK{background:rgba(192,132,252,.16);color:#d8b4fe}
 .pos-tag.DEF{background:rgba(52,211,153,.15);color:#6ee7b7}
 .pos-tag.MID{background:rgba(56,189,248,.15);color:#7dd3fc}
 .pos-tag.FWD{background:rgba(251,191,36,.16);color:#fcd34d}
 
-.act-btns{display:inline-flex;gap:4px;align-items:center}
+.act-btns{display:inline-flex;gap:5px;align-items:center;opacity:.6;transition:opacity .14s}
+.squad-tbl tbody tr:hover .act-btns,.act-btns.has-active{opacity:1}
 .act-btn{
   border:1px solid var(--border-strong);background:var(--surface-2);color:var(--ink-2);
   border-radius:6px;padding:4px 7px;font:700 10.5px/1 var(--font-sans);cursor:pointer;
   transition:all .12s ease;
 }
-.act-btn:hover{color:#fff;border-color:rgba(255,255,255,.28)}
+.act-btn:hover{color:#fff;border-color:rgba(255,255,255,.3)}
 .act-btn.lock-on{background:var(--sky-soft);border-color:rgba(56,189,248,.45);color:var(--sky)}
 .act-btn.sell-on{background:var(--rose-soft);border-color:rgba(244,63,94,.45);color:#fb7185}
 .act-btn.apply-btn{
   background:var(--mint-soft);border-color:var(--mint-line);color:#4ade80;
-  padding:5px 10px;font-size:11px;
+  padding:6px 11px;font-size:11.5px;
 }
 .act-btn.apply-btn:hover{background:var(--mint);color:#052e16;border-color:var(--mint)}
 .owned-pill{
-  display:inline-block;padding:3px 8px;border-radius:999px;
-  background:rgba(255,255,255,.06);color:var(--ink-2);font:700 10px/1 var(--font-sans);
+  display:inline-block;padding:4px 9px;border-radius:999px;
+  background:rgba(255,255,255,.06);color:var(--ink-2);font:700 10.5px/1 var(--font-sans);
 }
-.rank-num{font:600 11px/1 var(--font-mono);color:var(--ink-3);width:18px;display:inline-block;text-align:right;margin-right:2px}
+.rank-num{font:600 11px/1 var(--font-mono);color:var(--ink-3);width:18px;display:inline-block;text-align:right}
 
 /* === Swap & Bring-In Dialog === */
-#swapModal{width:min(560px,calc(100% - 28px))}
+#swapModal{width:min(540px,calc(100% - 28px))}
 .swap-search{
   width:100%;height:40px;border-radius:10px;border:1px solid var(--border-strong);
   background:var(--well);color:var(--ink);padding:0 14px;
@@ -363,14 +390,14 @@ OPTIMIZER_CSS = r'''
 .swap-item{
   display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;
   border:0;border-bottom:1px solid var(--border);background:transparent;color:var(--ink);
-  padding:11px 14px;cursor:pointer;text-align:left;font:inherit;font-size:13px;
+  padding:12px 15px;cursor:pointer;text-align:left;font:inherit;font-size:13px;
   transition:background .12s;
 }
 .swap-item:last-child{border-bottom:0}
 .swap-item:hover{background:rgba(34,197,94,.08)}
-.swap-item:disabled{opacity:.42;cursor:not-allowed}
+.swap-item:disabled{opacity:.4;cursor:not-allowed}
 .swap-item .meta{display:block;font-size:11.5px;color:var(--ink-2);margin-top:2px}
-.swap-item .pts{font:700 13.5px var(--font-mono);color:var(--gold);white-space:nowrap;text-align:right}
+.swap-item .pts{font:700 14px var(--font-mono);color:var(--gold);white-space:nowrap;text-align:right}
 .swap-item .delta{display:block;font:700 11px var(--font-mono);margin-top:2px}
 .swap-item .delta.pos{color:#4ade80}
 .swap-item .delta.neg{color:#fb7185}
@@ -380,18 +407,18 @@ OPTIMIZER_CSS = r'''
   border:1px dashed var(--border-strong);border-radius:var(--radius-lg);color:var(--ink-2);
 }
 .opt-empty h3{color:#fff;margin-bottom:8px;font-size:18px;font-weight:700;letter-spacing:-.02em}
-.opt-empty p{max-width:520px;margin:0 auto;font-size:14px;line-height:1.6}
+.opt-empty p{max-width:500px;margin:0 auto;font-size:14px;line-height:1.6}
 .opt-note{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.55}
 .opt-note b{color:var(--ink-2)}
 
 @media(max-width:1060px){.pitch-layout{grid-template-columns:1fr}}
 @media(max-width:740px){
   .opt-panel{padding:18px 16px}
-  .pitch-box,.squad-panel{padding:16px}
-  .opt-kpis{grid-template-columns:repeat(2,1fr)}
-  .opt-kpi strong{font-size:22px}
+  .pitch-box,.squad-panel{padding:18px 16px}
+  .opt-kpis{grid-template-columns:1fr}
+  .opt-kpi strong{font-size:24px}
   .opt-run-wrap{margin-left:0;width:100%}
-  .btn-optimize{width:100%}
+  .btn-optimize{flex:1}
   .fh-p{width:84px}
   .fh-name,.fh-pts{font-size:10px}
 }
@@ -401,29 +428,19 @@ OPTIMIZER_HTML = r'''
   <section class="view-pane" id="paneMyTeam" hidden>
     <div class="opt-panel">
       <div class="opt-top">
-        <div class="opt-id-group">
-          <input id="fplTeamId" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="Enter FPL Team ID (e.g. 123456)" aria-label="FPL Team ID">
-          <button class="btn btn-accent" id="btnLoadTeam" type="button">Load Team</button>
+        <div class="opt-id-wrap">
+          <div class="opt-id-group">
+            <input id="fplTeamId" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="FPL Team ID (e.g. 684393)" aria-label="FPL Team ID">
+            <button class="btn btn-accent" id="btnLoadTeam" type="button">Load Team</button>
+          </div>
+          <button class="btn-link" id="btnLoadBest" type="button">or try £100m template</button>
         </div>
-        <div class="opt-top-actions">
-          <button class="btn btn-ghost" id="btnLoadBest" type="button" title="Load an optimal 15-man £100m squad template">Load £100m Template</button>
-          <button class="btn btn-ghost" id="btnResetSquad" type="button" hidden title="Revert manual swaps back to your loaded squad">Reset Squad</button>
-          <button class="btn btn-ghost" id="btnResetConstraints" type="button" hidden title="Clear all lock and force-sell flags">Clear Locks</button>
-        </div>
+        <div class="team-pill" id="teamBanner" hidden></div>
       </div>
 
-      <div class="opt-status" id="optStatus">Enter your numeric FPL Team ID from <b>fantasy.premierleague.com/entry/YOUR_ID/event/…</b> or load a £100m template to begin.</div>
-      <div class="team-banner" id="teamBanner" hidden></div>
+      <div class="opt-status" id="optStatus">Enter your FPL Team ID to load your 15-man squad, or try the £100m template.</div>
 
       <div class="opt-controls">
-        <div class="ctl-group">
-          <span class="ctl-label">Mode</span>
-          <div class="seg" id="modeSeg" role="group" aria-label="Planner mode">
-            <button type="button" data-mode="transfers" class="on">Transfer Plan</button>
-            <button type="button" data-mode="wildcard">Wildcard / FH</button>
-          </div>
-        </div>
-
         <div class="ctl-group">
           <span class="ctl-label">Horizon</span>
           <div class="seg mono" id="horizonSeg" role="group" aria-label="Optimization horizon">
@@ -437,68 +454,86 @@ OPTIMIZER_HTML = r'''
 
         <div class="ctl-group" id="maxTransfersGroup">
           <span class="ctl-label">Total Transfers</span>
-          <div class="seg mono" id="maxTransfersSeg" role="group" aria-label="Maximum total transfers across horizon">
-            <button type="button" data-mt="any" class="on">Any</button>
-            <button type="button" data-mt="1">1</button>
-            <button type="button" data-mt="2">2</button>
-            <button type="button" data-mt="3">3</button>
-            <button type="button" data-mt="4">4</button>
-            <button type="button" data-mt="5">5</button>
-            <button type="button" data-mt="6">6</button>
+          <div class="stepper" id="maxTransfersStepper">
+            <button type="button" id="mtMinus" aria-label="Decrease max transfers">−</button>
+            <span class="val" id="mtVal">Any</span>
+            <button type="button" id="mtPlus" aria-label="Increase max transfers">+</button>
           </div>
         </div>
 
         <div class="ctl-group" id="ftGroup">
           <span class="ctl-label">Free Transfers</span>
-          <div class="seg mono" id="ftSeg" role="group" aria-label="Starting free transfers">
-            <button type="button" data-ft="0">0</button>
-            <button type="button" data-ft="1" class="on">1</button>
-            <button type="button" data-ft="2">2</button>
-            <button type="button" data-ft="3">3</button>
-            <button type="button" data-ft="4">4</button>
-            <button type="button" data-ft="5">5</button>
+          <div class="stepper" id="ftStepper">
+            <button type="button" id="ftMinus" aria-label="Decrease free transfers">−</button>
+            <span class="val" id="ftVal">1 FT</span>
+            <button type="button" id="ftPlus" aria-label="Increase free transfers">+</button>
+          </div>
+        </div>
+
+        <div class="ctl-group" id="budgetGroup" hidden>
+          <label class="ctl-label" for="budgetInput">Wildcard Budget (£m)</label>
+          <input class="num-input" id="budgetInput" type="number" step="0.1" min="80" max="130" value="100.0">
+        </div>
+
+        <div class="opt-run-wrap">
+          <button class="btn-quiet" id="btnOptions" type="button" aria-expanded="false">
+            <span>Options</span>
+            <span class="dot" id="optDot" hidden></span>
+          </button>
+          <button class="btn-optimize" id="btnOptimize" type="button">Optimize 5 Weeks</button>
+        </div>
+      </div>
+
+      <div class="opt-drawer" id="optDrawer" hidden>
+        <div class="ctl-group">
+          <span class="ctl-label">Mode</span>
+          <div class="seg" id="modeSeg" role="group" aria-label="Planner mode">
+            <button type="button" data-mode="transfers" class="on">Transfer Plan</button>
+            <button type="button" data-mode="wildcard">Wildcard / FH</button>
           </div>
         </div>
 
         <div class="ctl-group" id="hitsGroup">
-          <span class="ctl-label">Hits (-4)</span>
+          <span class="ctl-label">Hits (-4 pts)</span>
           <div class="seg" id="hitsSeg" role="group" aria-label="Allow point hits">
             <button type="button" data-hits="0">No Hits</button>
             <button type="button" data-hits="3" class="on">Allow -4</button>
           </div>
         </div>
 
-        <div class="ctl-group" id="budgetGroup" hidden>
-          <label class="ctl-label" for="budgetInput">Budget (£m)</label>
-          <input class="num-input" id="budgetInput" type="number" step="0.1" min="80" max="130" value="100.0">
-        </div>
-
         <div class="ctl-group">
-          <span class="ctl-label">Scoring</span>
+          <span class="ctl-label">Bench Scoring</span>
           <div class="seg" id="benchSeg" role="group" aria-label="Bench autosub scoring">
             <button type="button" data-bench="autosub" class="on">+ Autosubs</button>
             <button type="button" data-bench="xi">XI Only</button>
           </div>
         </div>
 
-        <div class="opt-run-wrap">
-          <button class="btn-optimize" id="btnOptimize" type="button">Optimize 5 Weeks</button>
+        <div class="ctl-group" id="bankGroup">
+          <label class="ctl-label" for="bankInput">Bank ITB (£m)</label>
+          <input class="num-input" id="bankInput" type="number" step="0.1" min="0" max="100" value="0.0">
+        </div>
+
+        <div class="ctl-group" style="flex-direction:row;gap:8px;align-items:center;margin-left:auto">
+          <button class="btn btn-sm" id="btnResetSquad" type="button" hidden>Reset Squad</button>
+          <button class="btn btn-sm" id="btnResetConstraints" type="button" hidden>Clear Locks</button>
         </div>
       </div>
     </div>
 
     <div id="optEmpty" class="opt-empty">
-      <h3>Load Your Squad or Plan a Fresh Wildcard</h3>
-      <p>Enter your FPL Team ID above to pull your 15-man squad, bank, and free transfers &mdash; set how many total transfers you want to spend across 1&ndash;5 gameweeks, or switch to <strong>Wildcard / FH</strong> to build from scratch.</p>
+      <h3>Load Your Squad to Start Planning</h3>
+      <p>Enter your numeric FPL Team ID above to pull your 15-man squad, bank, and free transfers &mdash; set how many total transfers you want to use over 1&ndash;5 gameweeks, and hit <strong>Optimize</strong>.</p>
     </div>
 
     <div id="optWorkspace" hidden>
-      <div class="opt-kpis" id="optKpis"></div>
+      <div class="hold-strip" id="holdStrip" hidden></div>
+      <div class="opt-kpis" id="optKpis" hidden></div>
 
       <div class="plan-bar" id="planBar" hidden>
         <div class="plan-chips" id="planChips"></div>
         <div class="plan-chips">
-          <button class="btn btn-sm" id="btnApplyPlan" type="button" hidden>Apply GW1 Moves to My Squad</button>
+          <button class="btn btn-sm" id="btnApplyPlan" type="button" hidden>Apply GW1 Moves</button>
         </div>
       </div>
 
@@ -519,8 +554,8 @@ OPTIMIZER_HTML = r'''
         <div class="squad-panel">
           <div class="inspector-head">
             <div class="inspector-tabs" id="inspectorTabs" role="tablist">
-              <button type="button" class="inspector-tab on" data-itab="squad" id="itabSquad">My Squad (15)</button>
-              <button type="button" class="inspector-tab" data-itab="top" id="itabTop">Top Players</button>
+              <button type="button" class="inspector-tab on" data-itab="squad" id="itabSquad">My Squad</button>
+              <button type="button" class="inspector-tab" data-itab="top" id="itabTop">Top GW</button>
             </div>
             <span class="team-meta" id="squadValueMeta"></span>
           </div>
@@ -534,16 +569,16 @@ OPTIMIZER_HTML = r'''
               <button type="button" data-pos="FWD">FWD</button>
             </div>
             <div class="mini-seg" id="topSortSeg">
-              <button type="button" data-sort="gw" class="on" id="topSortGwBtn">This GW</button>
-              <button type="button" data-sort="horizon" id="topSortHorBtn">5-GW</button>
+              <button type="button" data-sort="gw" class="on" id="topSortGwBtn">GW</button>
+              <button type="button" data-sort="horizon" id="topSortHorBtn">5W</button>
             </div>
-            <input class="top-search" id="topSearch" type="search" placeholder="Filter player or club…">
+            <input class="top-search" id="topSearch" type="search" placeholder="Search…">
           </div>
 
           <div class="squad-table-wrap">
             <table class="squad-tbl" id="squadTable"></table>
           </div>
-          <div class="opt-note" id="inspectorNote">Click any player shirt or score for their simulated distribution. Use <b>L</b> (Lock), <b>S</b> (Sell GW1), or <b>⇄</b> (Swap) to tailor your plan.</div>
+          <div class="opt-note" id="inspectorNote"></div>
         </div>
       </div>
     </div>
@@ -571,7 +606,7 @@ const POS_ORDER = ['GK', 'DEF', 'MID', 'FWD'];
 function buildPlayerPool(reportObj) {
   const gwsList = reportObj.meta.gameweeks;
   const nGws = gwsList.length;
-  const pool = new Map(); // fpl_id -> normalized player record
+  const pool = new Map();
   const fotmobToFpl = new Map();
   const clubIds = new Map();
   let nextClubId = 0;
@@ -645,7 +680,6 @@ function buildPlayerPool(reportObj) {
     });
   }
 
-  // Build flat lookup tables for zero-allocation hot-loop scoring
   const xptsByGw = Array.from({ length: nGws }, () => new Float64Array(nextSlot));
   const posByIdx = new Uint8Array(nextSlot);
   const priceByIdx = new Int16Array(nextSlot);
@@ -662,7 +696,6 @@ function buildPlayerPool(reportObj) {
   return { pool, fotmobToFpl, gws: gwsList };
 }
 
-// Scratch buffers for zero-allocation evalWeekFast
 const _g = new Float64Array(2);
 const _d = new Float64Array(5);
 const _m = new Float64Array(5);
@@ -711,7 +744,6 @@ function evalWeekFast(squadIdx, gwIdx, fast, useBench) {
   const mSum3 = m0 + m1 + m2, mSum4 = mSum3 + m3, mSum5 = mSum4 + m4;
   const fSum2 = f0 + f1, fSum3 = fSum2 + f2;
 
-  // Top-2 (captain, vice) among {g0, d0, d1, m0, m1, f0} (exact for 1-FWD formations: 4-5-1, 5-4-1)
   let c1_1f = g0, c2_1f = -1e9;
   if (d0 > c1_1f) { c2_1f = c1_1f; c1_1f = d0; } else if (d0 > c2_1f) { c2_1f = d0; }
   if (d1 > c1_1f) { c2_1f = c1_1f; c1_1f = d1; } else if (d1 > c2_1f) { c2_1f = d1; }
@@ -719,7 +751,6 @@ function evalWeekFast(squadIdx, gwIdx, fast, useBench) {
   if (m1 > c1_1f) { c2_1f = c1_1f; c1_1f = m1; } else if (m1 > c2_1f) { c2_1f = m1; }
   if (f0 > c1_1f) { c2_1f = c1_1f; c1_1f = f0; } else if (f0 > c2_1f) { c2_1f = f0; }
 
-  // Top-2 including f1 (exact for >=2-FWD formations: 3-4-3, 3-5-2, 4-3-3, 4-4-2, 5-3-2)
   let c1_2f = c1_1f, c2_2f = c2_1f;
   if (f1 > c1_2f) { c2_2f = c1_2f; c1_2f = f1; } else if (f1 > c2_2f) { c2_2f = f1; }
 
@@ -728,31 +759,24 @@ function evalWeekFast(squadIdx, gwIdx, fast, useBench) {
   const v1fAdd = useBench ? (c1_1f + 0.0322 * c2_1f + g1Add) : c1_1f;
 
   let best = -1e9, eff;
-  // 0: 3-4-3
   eff = g0 + dSum3 + mSum4 + fSum3 + v2fAdd;
   if (useBench) { _b[0] = d3; _b[1] = d4; _b[2] = m4; _sortDesc3(_b); eff += 0.2603 * _b[0] + 0.0751 * _b[1] + 0.0165 * _b[2]; }
   if (eff > best) best = eff;
-  // 1: 3-5-2
   eff = g0 + dSum3 + mSum5 + fSum2 + v2fAdd;
   if (useBench) { _b[0] = d3; _b[1] = d4; _b[2] = f2; _sortDesc3(_b); eff += 0.2603 * _b[0] + 0.0751 * _b[1] + 0.0165 * _b[2]; }
   if (eff > best) best = eff;
-  // 2: 4-3-3
   eff = g0 + dSum4 + mSum3 + fSum3 + v2fAdd;
   if (useBench) { _b[0] = d4; _b[1] = m3; _b[2] = m4; _sortDesc3(_b); eff += 0.2603 * _b[0] + 0.0751 * _b[1] + 0.0165 * _b[2]; }
   if (eff > best) best = eff;
-  // 3: 4-4-2
   eff = g0 + dSum4 + mSum4 + fSum2 + v2fAdd;
   if (useBench) { _b[0] = d4; _b[1] = m4; _b[2] = f2; _sortDesc3(_b); eff += 0.2603 * _b[0] + 0.0751 * _b[1] + 0.0165 * _b[2]; }
   if (eff > best) best = eff;
-  // 4: 4-5-1
   eff = g0 + dSum4 + mSum5 + f0 + v1fAdd;
   if (useBench) { _b[0] = d4; _b[1] = f1; _b[2] = f2; _sortDesc3(_b); eff += 0.2603 * _b[0] + 0.0751 * _b[1] + 0.0165 * _b[2]; }
   if (eff > best) best = eff;
-  // 5: 5-3-2
   eff = g0 + dSum5 + mSum3 + fSum2 + v2fAdd;
   if (useBench) { _b[0] = m3; _b[1] = m4; _b[2] = f2; _sortDesc3(_b); eff += 0.2603 * _b[0] + 0.0751 * _b[1] + 0.0165 * _b[2]; }
   if (eff > best) best = eff;
-  // 6: 5-4-1
   eff = g0 + dSum5 + mSum4 + f0 + v1fAdd;
   if (useBench) { _b[0] = m4; _b[1] = f1; _b[2] = f2; _sortDesc3(_b); eff += 0.2603 * _b[0] + 0.0751 * _b[1] + 0.0165 * _b[2]; }
   if (eff > best) best = eff;
@@ -1305,7 +1329,6 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     };
 
     for (const st of beam) {
-      // 0. Roll FT
       consider(st, [...st.squad], new Int16Array(st.sqIdx), [], st.bank);
 
       const remBudget = maxTotalTransfers == null ? 99 : (maxTotalTransfers - st.transfersUsed);
@@ -1321,7 +1344,6 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
         cc[fast.clubByIdx[idx]]++;
       }
 
-      // 1-transfer moves
       const oneMoves = [];
       if (maxPerGw >= 1 && remBudget >= 1 && st.hitsUsed + Math.max(0, 1 - st.ft) <= maxTotalHits) {
         for (let i = 0; i < 15; i++) {
@@ -1355,7 +1377,6 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
         }
       }
 
-      // 2-transfer paired moves (incl. fund-raising downgrade + upgrade)
       if (maxPerGw >= 2 && remBudget >= 2 && st.hitsUsed + Math.max(0, 2 - st.ft) <= maxTotalHits) {
         const slotMeta = [];
         for (let i = 0; i < 15; i++) {
@@ -1430,7 +1451,6 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           if (m < 4) topTwo.push({ nsq, nIdx, moves, nb: t.nb });
         }
 
-        // 3-transfer extension from top 4 two-transfer states when allowed
         if (maxPerGw >= 3 && remBudget >= 3 && st.hitsUsed + Math.max(0, 3 - st.ft) <= maxTotalHits && topTwo.length > 0) {
           const threeMoves = [];
           const w3 = new Int16Array(15);
@@ -1544,32 +1564,37 @@ OPTIMIZER_UI_JS = r'''
   const GK_KIT = '#c6f432';
   const { pool, gws: GW_LIST } = buildPlayerPool(report);
 
+  const MT_STEPS = [null, 1, 2, 3, 4, 5, 6, 7, 8];
+
   const state = {
     tab: 'forecast',
     horizon: Math.min(5, GW_LIST.length),
-    mode: 'transfers',     // 'transfers' | 'wildcard'
+    mode: 'transfers',       // 'transfers' | 'wildcard'
     useBench: true,
-    maxTotalTransfers: null, // null = Any, or integer 1..6
-    maxHits: 3,            // 0 = No Hits, 3 = Allow -4
+    mtIdx: 0,                // index into MT_STEPS (0 = Any)
+    maxHits: 3,              // 0 = No Hits, 3 = Allow -4
     ft: 1,
+    drawerOpen: false,
     teamMeta: null,
-    loadedSnapshot: null,  // { squad, bankTenths, ft } for 1-click Reset
-    baseSquad: null,       // Array of 15 fpl_ids
-    bankTenths: 0,         // integer tenths of £m
-    budgetTenths: 1000,    // total budget in Wildcard/FH mode
+    loadedSnapshot: null,    // { squad, bankTenths, ft }
+    baseSquad: null,         // Array of 15 fpl_ids
+    bankTenths: 0,
+    budgetTenths: 1000,
     locked: new Set(),
     forceSell: new Set(),
-    plans: {},             // { best, noHit, hold }
+    plans: {},               // { best, noHit, hold }
     activePlanKey: 'hold',
     selectedStep: 0,
-    inspectorTab: 'squad', // 'squad' | 'top'
+    inspectorTab: 'squad',   // 'squad' | 'top'
     topPos: '',
-    topSort: 'gw',         // 'gw' | 'horizon'
+    topSort: 'gw',           // 'gw' | 'horizon'
     topQuery: '',
-    modalMode: 'swapOut',  // 'swapOut' (pick replacement for baseIdx) | 'bringIn' (pick outgoing slot for targetInId)
+    modalMode: 'swapOut',
     swapTargetIdx: null,
     bringInId: null,
   };
+
+  function maxTotalTransfers() { return MT_STEPS[state.mtIdx]; }
 
   // --- Top Page Tabs ---
   function setTab(tab) {
@@ -1594,19 +1619,36 @@ OPTIMIZER_UI_JS = r'''
     });
   }
 
-  function updateControlsVisibility() {
+  function updateControls() {
     const h = state.horizon;
     const isWc = state.mode === 'wildcard';
-    const lbl = isWc
+    document.getElementById('btnOptimize').textContent = isWc
       ? `Build ${h}-GW Wildcard`
       : `Optimize ${h} Week${h === 1 ? '' : 's'}`;
-    document.getElementById('btnOptimize').textContent = lbl;
+
     document.getElementById('maxTransfersGroup').hidden = isWc;
     document.getElementById('ftGroup').hidden = isWc;
     document.getElementById('hitsGroup').hidden = isWc;
+    document.getElementById('bankGroup').hidden = isWc;
     document.getElementById('budgetGroup').hidden = !isWc;
 
-    // Show Clear Locks / Reset Squad only when relevant
+    // Steppers
+    const mt = maxTotalTransfers();
+    document.getElementById('mtVal').textContent = mt == null ? 'Any' : String(mt);
+    document.getElementById('mtMinus').disabled = state.mtIdx <= 0;
+    document.getElementById('mtPlus').disabled = state.mtIdx >= MT_STEPS.length - 1;
+
+    document.getElementById('ftVal').textContent = `${state.ft} FT`;
+    document.getElementById('ftMinus').disabled = state.ft <= 0;
+    document.getElementById('ftPlus').disabled = state.ft >= 5;
+
+    // Options drawer + indicator dot
+    document.getElementById('optDrawer').hidden = !state.drawerOpen;
+    document.getElementById('btnOptions').classList.toggle('open', state.drawerOpen);
+    document.getElementById('btnOptions').setAttribute('aria-expanded', String(state.drawerOpen));
+    const hasCustomOpts = isWc || state.maxHits === 0 || !state.useBench || state.locked.size > 0 || state.forceSell.size > 0;
+    document.getElementById('optDot').hidden = !hasCustomOpts;
+
     document.getElementById('btnResetConstraints').hidden = (state.locked.size === 0 && state.forceSell.size === 0);
     const modified = state.loadedSnapshot && state.baseSquad && (
       state.loadedSnapshot.bankTenths !== state.bankTenths ||
@@ -1651,26 +1693,13 @@ OPTIMIZER_UI_JS = r'''
     const el = document.getElementById('teamBanner');
     if (!state.baseSquad) { el.hidden = true; return; }
     el.hidden = false;
-    const sqVal = squadCost(state.baseSquad, pool) / 10;
-    const bank = state.bankTenths / 10;
+    const bank = (state.bankTenths / 10).toFixed(1);
     const m = state.teamMeta;
-    const leftHtml = m
-      ? `<div class="team-id-left"><strong>${esc(m.team_name)}</strong><span class="team-meta">${esc(m.manager_name)}${m.overall_rank ? ` · OR <b>${Number(m.overall_rank).toLocaleString()}</b>` : ''} · GW${m.picks_gw} picks</span></div>`
-      : `<div class="team-id-left"><strong>£100m Template Squad</strong><span class="team-meta">Editable starting 15</span></div>`;
-    el.innerHTML = `${leftHtml}<div class="team-fin">
-      <span class="fin-pill">Squad <b>£${sqVal.toFixed(1)}m</b></span>
-      <label class="fin-pill" title="Click to adjust your exact bank if needed">ITB £<input id="inlineBankInput" type="number" step="0.1" min="0" max="100" value="${bank.toFixed(1)}">m</label>
-      <span class="fin-pill">Total <b>£${(sqVal + bank).toFixed(1)}m</b></span>
-    </div>`;
-    const ib = document.getElementById('inlineBankInput');
-    if (ib) {
-      ib.addEventListener('change', () => {
-        state.bankTenths = Math.max(0, Math.round(Number(ib.value || 0) * 10));
-        state.budgetTenths = squadCost(state.baseSquad, pool) + state.bankTenths;
-        document.getElementById('budgetInput').value = (state.budgetTenths / 10).toFixed(1);
-        syncBanner();
-        updateControlsVisibility();
-      });
+    if (m) {
+      const orTxt = m.overall_rank ? `<span class="sep">·</span><span>OR <b>${Number(m.overall_rank).toLocaleString()}</b></span>` : '';
+      el.innerHTML = `<strong>${esc(m.team_name)}</strong>${orTxt}<span class="sep">·</span><span>ITB <b>£${bank}m</b></span>`;
+    } else {
+      el.innerHTML = `<strong>£100m Template</strong><span class="sep">·</span><span>ITB <b>£${bank}m</b></span>`;
     }
   }
 
@@ -1682,23 +1711,23 @@ OPTIMIZER_UI_JS = r'''
     };
     state.activePlanKey = 'hold';
     state.selectedStep = 0;
-    updateControlsVisibility();
+    updateControls();
     renderWorkspace();
   }
 
   function runOptimize() {
     const gwi = activeGwIndices();
+    state.bankTenths = Math.max(0, Math.round(Number(document.getElementById('bankInput').value || 0) * 10));
     state.budgetTenths = Math.max(800, Math.round(Number(document.getElementById('budgetInput').value || 100) * 10));
 
     if (state.mode !== 'wildcard' && !state.baseSquad) {
-      setStatus('Load your FPL Team ID or click "Load £100m Template" first (or switch Mode to Wildcard / FH).', 'err');
+      setStatus('Load your FPL Team ID or click "or try £100m template" first.', 'err');
       return;
     }
 
     const btn = document.getElementById('btnOptimize');
     btn.disabled = true;
     btn.textContent = 'Optimizing…';
-    setStatus(`Optimizing ${state.horizon}-GW ${state.mode === 'wildcard' ? 'Wildcard / FH squad' : 'transfer plan'}…`);
 
     setTimeout(() => {
       try {
@@ -1719,17 +1748,18 @@ OPTIMIZER_UI_JS = r'''
           state.activePlanKey = 'best';
           state.selectedStep = 0;
           const ms = Math.round(performance.now() - t0);
-          setStatus(`Built optimal ${state.horizon}-GW Wildcard/FH squad (£${(wc.cost / 10).toFixed(1)}m of £${(state.budgetTenths / 10).toFixed(1)}m) in ${ms}ms.`, 'ok');
+          setStatus(`Built optimal ${state.horizon}-GW Wildcard (£${(wc.cost / 10).toFixed(1)}m) in ${ms}ms.`, 'ok');
           renderWorkspace();
           return;
         }
 
+        const mt = maxTotalTransfers();
         const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench);
         const best = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
           locked: state.locked,
           forceSell: state.forceSell,
           maxTotalHits: state.maxHits,
-          maxTotalTransfers: state.maxTotalTransfers,
+          maxTotalTransfers: mt,
           maxPerGw: 3,
           useBench: state.useBench,
         });
@@ -1739,7 +1769,7 @@ OPTIMIZER_UI_JS = r'''
             locked: state.locked,
             forceSell: state.forceSell,
             maxTotalHits: 0,
-            maxTotalTransfers: state.maxTotalTransfers,
+            maxTotalTransfers: mt,
             maxPerGw: 3,
             useBench: state.useBench,
           });
@@ -1750,15 +1780,14 @@ OPTIMIZER_UI_JS = r'''
         state.selectedStep = 0;
         const ms = Math.round(performance.now() - t0);
         const gain = best.totalEff - hold.totalEff;
-        const capTxt = state.maxTotalTransfers != null ? ` (cap ${state.maxTotalTransfers})` : '';
         setStatus(
-          `Optimized ${state.horizon}-GW plan${capTxt} in ${ms}ms: <b>${best.totalTransfers}</b> transfer${best.totalTransfers === 1 ? '' : 's'}, <b>${best.totalHits}</b> hit${best.totalHits === 1 ? '' : 's'} (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(2)}</b> net pts vs holding).`,
+          `Optimized ${state.horizon}-GW plan in ${ms}ms · <b>${best.totalTransfers}</b> transfer${best.totalTransfers === 1 ? '' : 's'}, <b>${best.totalHits}</b> hit${best.totalHits === 1 ? '' : 's'} (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
           'ok'
         );
         renderWorkspace();
       } finally {
         btn.disabled = false;
-        updateControlsVisibility();
+        updateControls();
       }
     }, 15);
   }
@@ -1773,29 +1802,48 @@ OPTIMIZER_UI_JS = r'''
     document.getElementById('optEmpty').hidden = true;
     document.getElementById('optWorkspace').hidden = false;
     syncBanner();
-    updateControlsVisibility();
+    updateControls();
 
     const hold = state.plans.hold || plan;
     const h = plan.weeks.length;
     const gwSpan = h === 1 ? `GW${GW_LIST[plan.weeks[0].gwIdx]}` : `GW${GW_LIST[plan.weeks[0].gwIdx]}–GW${GW_LIST[plan.weeks[h - 1].gwIdx]}`;
     const diff = plan.totalEff - hold.totalEff;
-    const scoreLbl = state.useBench ? 'incl. autosubs' : 'XI + Cap only';
 
-    const kpiHtml = [
-      `<div class="opt-kpi"><span>${state.plans.hold ? 'Hold Baseline' : 'Budget'}</span><strong>${state.plans.hold ? fmt(hold.totalEff) : '£' + (state.budgetTenths / 10).toFixed(1) + 'm'}</strong><small>${state.plans.hold ? `XI+C ${fmt(hold.totalXiCap)} · ${gwSpan}` : `Spent £${(plan.cost / 10).toFixed(1)}m`}</small></div>`,
-      `<div class="opt-kpi gold"><span>${plan.mode === 'wildcard' ? 'Optimal Wildcard' : (state.activePlanKey === 'hold' ? 'Current Squad' : 'Optimized Plan')}</span><strong>${fmt(plan.totalEff)}</strong><small>XI+C ${fmt(plan.totalXiCap)}${plan.totalHits ? ` (after -${plan.totalHits * 4})` : ''} · ${scoreLbl}</small></div>`,
-      `<div class="opt-kpi ${diff > 0.05 ? 'gain' : ''}"><span>Net Gain vs Hold</span><strong>${state.plans.hold ? ((diff >= 0 ? '+' : '') + fmt(diff)) : '—'}</strong><small>${state.plans.hold ? `${(diff / h >= 0 ? '+' : '') + (diff / h).toFixed(2)} pts/GW across ${gwSpan}` : 'Load a squad to compare'}</small></div>`,
-      `<div class="opt-kpi ${plan.totalHits > 0 ? 'warn' : ''}"><span>Transfers &amp; Bank</span><strong>${plan.mode === 'wildcard' ? '15-Man' : `${plan.totalTransfers} / ${plan.totalHits} hit${plan.totalHits === 1 ? '' : 's'}`}</strong><small>End bank £${(plan.bankEnd / 10).toFixed(1)}m${state.maxTotalTransfers != null && plan.mode === 'transfers' ? ` · Max ${state.maxTotalTransfers}` : ''}</small></div>`,
-    ].join('');
-    document.getElementById('optKpis').innerHTML = kpiHtml;
+    const isOptimized = Boolean(state.plans.best);
+    const holdStrip = document.getElementById('holdStrip');
+    const kpiStrip = document.getElementById('optKpis');
 
+    if (!isOptimized) {
+      // Calm single-line summary before user clicks Optimize (no +0.00 / 0 Moves noise!)
+      holdStrip.hidden = false;
+      kpiStrip.hidden = true;
+      const sqVal = (squadCost(plan.squad, pool) / 10).toFixed(1);
+      holdStrip.innerHTML = `
+        <div class="hs-main">
+          <span class="hs-label">${h}-GW Hold Projection</span>
+          <span class="hs-val">${plan.totalEff.toFixed(1)} pts</span>
+          <span class="hs-sub">(${(plan.totalEff / h).toFixed(1)} / GW · ${gwSpan})</span>
+        </div>
+        <span class="hs-sub">Squad £${sqVal}m + Bank £${(plan.bankEnd / 10).toFixed(1)}m</span>
+      `;
+    } else {
+      holdStrip.hidden = true;
+      kpiStrip.hidden = false;
+      kpiStrip.innerHTML = [
+        `<div class="opt-kpi gold"><span>${plan.mode === 'wildcard' ? 'Wildcard Total' : 'Optimized Plan'}</span><strong>${plan.totalEff.toFixed(1)}</strong><small>${state.plans.hold ? `vs ${hold.totalEff.toFixed(1)} holding · ${gwSpan}` : `£${(plan.cost / 10).toFixed(1)}m spent · ${gwSpan}`}</small></div>`,
+        `<div class="opt-kpi ${diff > 0.05 ? 'gain' : ''}"><span>Net Gain</span><strong>${state.plans.hold ? ((diff >= 0 ? '+' : '') + diff.toFixed(1) + ' pts') : '—'}</strong><small>${state.plans.hold ? `${(diff / h >= 0 ? '+' : '') + (diff / h).toFixed(2)} pts / GW` : 'Load your squad to compare'}</small></div>`,
+        `<div class="opt-kpi"><span>Moves &amp; Bank</span><strong>${plan.mode === 'wildcard' ? '15-Man' : `${plan.totalTransfers} move${plan.totalTransfers === 1 ? '' : 's'}`}</strong><small>${plan.mode === 'wildcard' ? `£${(plan.bankEnd / 10).toFixed(1)}m left` : `${plan.totalHits} hit${plan.totalHits === 1 ? '' : 's'} · £${(plan.bankEnd / 10).toFixed(1)}m end bank`}</small></div>`,
+      ].join('');
+    }
+
+    // Plan switcher (only shown when >1 plan exists)
     const planKeys = Object.keys(state.plans);
     const bar = document.getElementById('planBar');
     bar.hidden = planKeys.length <= 1;
     const labels = {
-      best: state.plans.best?.mode === 'wildcard' ? 'Optimal Wildcard / FH' : `Best Plan (${state.plans.best?.totalTransfers ?? 0} moves, ${state.plans.best?.totalHits ?? 0} hits)`,
-      noHit: `No-Hit Plan (${state.plans.noHit?.totalTransfers ?? 0} moves, ${fmt(state.plans.noHit?.totalEff ?? 0)} pts)`,
-      hold: `Hold Current Squad (${fmt(state.plans.hold?.totalEff ?? 0)} pts)`,
+      best: state.plans.best?.mode === 'wildcard' ? 'Optimal Wildcard' : `Best Plan (${state.plans.best?.totalTransfers ?? 0} moves)`,
+      noHit: `No-Hit Plan (${state.plans.noHit?.totalTransfers ?? 0} moves)`,
+      hold: `Hold Squad`,
     };
     document.getElementById('planChips').innerHTML = planKeys.map(k =>
       `<button type="button" class="chip ${k === state.activePlanKey ? 'on' : ''}" data-plan="${k}">${esc(labels[k] || k)}</button>`
@@ -1805,16 +1853,15 @@ OPTIMIZER_UI_JS = r'''
     const gw1Moves = (state.activePlanKey !== 'hold' && plan.mode === 'transfers' && plan.weeks[0]?.moves?.length > 0);
     applyBtn.hidden = !gw1Moves;
 
+    // Clean Week Timeline Cards
     if (state.selectedStep >= plan.weeks.length) state.selectedStep = 0;
     document.getElementById('planTimeline').innerHTML = plan.weeks.map((wk, idx) => {
       const gwNum = GW_LIST[wk.gwIdx];
       let movesHtml = '';
       if (plan.mode === 'wildcard') {
-        movesHtml = idx === 0
-          ? `<div class="gw-roll">Fresh 15-man build (£${(plan.cost / 10).toFixed(1)}m)</div>`
-          : `<div class="gw-roll">Hold wildcard squad</div>`;
+        movesHtml = idx === 0 ? `<div class="gw-roll">Fresh 15-man build</div>` : `<div class="gw-roll">Hold squad</div>`;
       } else if (wk.moves.length === 0) {
-        movesHtml = `<div class="gw-roll">${plan.mode === 'hold' ? 'No transfers' : `Roll FT → ${wk.ftAfter} FT${wk.ftAfter === 1 ? '' : 's'} next GW`}</div>`;
+        movesHtml = `<div class="gw-roll">${plan.mode === 'hold' ? 'Hold' : `Roll → ${wk.ftAfter} FT`}</div>`;
       } else {
         movesHtml = wk.moves.map((mv, mi) => {
           const outP = pool.get(mv.outId), inP = pool.get(mv.inId);
@@ -1823,8 +1870,8 @@ OPTIMIZER_UI_JS = r'''
         }).join('');
       }
       return `<button type="button" class="gw-card ${idx === state.selectedStep ? 'active' : ''}" data-step="${idx}">
-        <div class="gw-card-head"><b>GW${gwNum}</b><span class="gw-card-pts">${fmt(wk.netXiCap)}<small>XI+C</small></span></div>
-        <div class="gw-card-cap"><b>(C)</b> <strong>${esc(wk.eval.captain.web_name)}</strong> (${fmt(wk.eval.captain.xpts[wk.gwIdx] * 2)}) · (V) ${esc(wk.eval.vice.web_name)}</div>
+        <div class="gw-card-head"><b>GW${gwNum}</b><span class="gw-card-pts">${wk.netXiCap.toFixed(1)}</span></div>
+        <div class="gw-card-cap">C · <strong>${esc(wk.eval.captain.web_name)}</strong></div>
         ${movesHtml}
       </button>`;
     }).join('');
@@ -1837,9 +1884,9 @@ OPTIMIZER_UI_JS = r'''
     const ev = wk.eval;
     const newInSet = new Set((wk.moves || []).map(m => m.inId));
 
-    // --- Left: Tactical Pitch ---
-    document.getElementById('pitchTitle').textContent = `GW${gwNum} Starting XI · ${ev.formation}`;
-    document.getElementById('pitchMeta').innerHTML = `XI+C <b>${fmt(ev.xiCap)}</b>${wk.hitPenalty ? ` (−${wk.hitPenalty} = <b>${fmt(wk.netXiCap)}</b>)` : ''} · Eff <b>${fmt(wk.netEff)}</b> · ITB <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>`;
+    // --- Left: Pitch ---
+    document.getElementById('pitchTitle').textContent = `GW${gwNum} · ${ev.formation}`;
+    document.getElementById('pitchMeta').innerHTML = `XI+C <b>${ev.xiCap.toFixed(1)}</b>${wk.hitPenalty ? ` (−${wk.hitPenalty})` : ''} · ITB <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>`;
 
     const cardHtml = (p, isBench = false) => {
       const isCap = !isBench && p.fpl_id === ev.captain.fpl_id;
@@ -1860,7 +1907,7 @@ OPTIMIZER_UI_JS = r'''
         <div class="fh-card-plate">
           <div class="fh-name">${esc(p.web_name)}</div>
           <div class="fh-fix">${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div>
-          <div class="fh-pts">${pts.toFixed(2)}</div>
+          <div class="fh-pts">${pts.toFixed(1)}</div>
         </div>
       </div>`;
     };
@@ -1871,25 +1918,24 @@ OPTIMIZER_UI_JS = r'''
       '<div class="fh-lines"><i class="fh-box-top"></i><i class="fh-half"></i><i class="fh-circle"></i><i class="fh-box-bot"></i></div>' +
       POS_ORDER.map(pos => `<div class="fh-row">${byPos[pos].map(p => cardHtml(p, false)).join('')}</div>`).join('');
 
-    const benchSum = ev.bench.reduce((s, p) => s + p.xpts[wk.gwIdx], 0);
-    document.getElementById('benchTotal').textContent = `Bench ${benchSum.toFixed(2)} (+${ev.benchAdd.toFixed(2)} autosub EV)`;
+    document.getElementById('benchTotal').textContent = `+${ev.benchAdd.toFixed(1)} autosub EV`;
     document.getElementById('pitchBench').innerHTML = ev.bench.map(p => cardHtml(p, true)).join('');
     document.getElementById('pitchNote').innerHTML = newInSet.size
-      ? `<b>Green</b> = incoming GW${gwNum} transfer · <b>Blue</b> = locked · <b>Red</b> = forced sell. Click any shirt for its simulated distribution.`
-      : 'Click any shirt for its simulated points distribution. <b>Blue</b> = locked · <b>Red</b> = forced sell.';
+      ? `<b>Green</b> = new GW${gwNum} transfer · Click any shirt for its full points distribution.`
+      : 'Click any shirt to view its simulated points distribution.';
 
-    // --- Right: Dual-Tab Inspector (My Squad vs Top Players of Selected Week) ---
-    document.getElementById('itabSquad').textContent = `My Squad (15)`;
+    // --- Right: Clean Dual-Tab Inspector ---
+    document.getElementById('itabSquad').textContent = 'My Squad';
     document.getElementById('itabTop').textContent = `Top GW${gwNum}`;
     document.querySelectorAll('#inspectorTabs .inspector-tab').forEach(b => {
       b.classList.toggle('on', b.dataset.itab === state.inspectorTab);
     });
     document.getElementById('topFilters').hidden = state.inspectorTab !== 'top';
     document.getElementById('topSortGwBtn').textContent = `GW${gwNum}`;
-    document.getElementById('topSortHorBtn').textContent = `${state.horizon}-GW`;
+    document.getElementById('topSortHorBtn').textContent = `${state.horizon}W`;
 
     const sqCost = squadCost(wk.squad, pool) / 10;
-    document.getElementById('squadValueMeta').innerHTML = `Value <b>£${sqCost.toFixed(1)}m</b> · Bank <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>`;
+    document.getElementById('squadValueMeta').innerHTML = `£${sqCost.toFixed(1)}m · ITB £${(wk.bankAfter / 10).toFixed(1)}m`;
 
     if (state.inspectorTab === 'top') {
       renderTopPlayersTable(wk);
@@ -1900,40 +1946,37 @@ OPTIMIZER_UI_JS = r'''
 
   function renderSquadTable(wk) {
     const gwi = activeGwIndices();
+    const gwNum = GW_LIST[wk.gwIdx];
     const canEdit = state.baseSquad != null && (state.activePlanKey === 'hold' || state.selectedStep === 0);
     const sqPlayers = wk.squad.map((id, idx) => ({ p: pool.get(id), idx }));
     const posRank = { GK: 0, DEF: 1, MID: 2, FWD: 3 };
     sqPlayers.sort((a, b) => (posRank[a.p.position] - posRank[b.p.position]) || (b.p.xpts[wk.gwIdx] - a.p.xpts[wk.gwIdx]));
 
-    const gwThs = gwi.map(i => `<th class="${i === wk.gwIdx ? 'cur-gw' : ''}">GW${GW_LIST[i]}</th>`).join('');
     const rowsHtml = sqPlayers.map(({ p }) => {
       const baseIdx = state.baseSquad ? state.baseSquad.indexOf(p.fpl_id) : -1;
-      const hTot = gwi.reduce((s, i) => s + p.xpts[i], 0);
-      const cells = gwi.map(i => {
-        const val = p.xpts[i];
-        const cls = i === wk.gwIdx ? 'cur-gw' : '';
-        return p.fotmob_id
-          ? `<td class="${cls}"><button class="score" style="font-size:12.5px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${GW_LIST[i]}">${val.toFixed(1)}</button></td>`
-          : `<td class="empty ${cls}">${val.toFixed(1)}</td>`;
-      }).join('');
-      const lockCls = state.locked.has(p.fpl_id) ? 'lock-on' : '';
-      const sellCls = state.forceSell.has(p.fpl_id) ? 'sell-on' : '';
-      const actions = `<div class="act-btns">
-        <button type="button" class="act-btn ${lockCls}" data-act="lock" data-fid="${p.fpl_id}" title="Lock player in squad">L</button>
-        ${baseIdx >= 0 ? `<button type="button" class="act-btn ${sellCls}" data-act="sell" data-fid="${p.fpl_id}" title="Force sell in GW1">S</button>` : ''}
-        ${baseIdx >= 0 && canEdit ? `<button type="button" class="act-btn" data-act="swap" data-bidx="${baseIdx}" title="Swap this player">⇄</button>` : ''}
+      const gwVal = p.xpts[wk.gwIdx] || 0;
+      const hTot = gwi.reduce((s, i) => s + (p.xpts[i] || 0), 0);
+      const isLocked = state.locked.has(p.fpl_id);
+      const isSell = state.forceSell.has(p.fpl_id);
+      const gwCell = p.fotmob_id
+        ? `<button class="score" style="font-size:13.5px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwVal.toFixed(1)}</button>`
+        : `<span class="empty">${gwVal.toFixed(1)}</span>`;
+      const actions = `<div class="act-btns ${isLocked || isSell ? 'has-active' : ''}">
+        <button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}" title="Lock player">L</button>
+        ${baseIdx >= 0 ? `<button type="button" class="act-btn ${isSell ? 'sell-on' : ''}" data-act="sell" data-fid="${p.fpl_id}" title="Force sell in GW1">S</button>` : ''}
+        ${baseIdx >= 0 && canEdit ? `<button type="button" class="act-btn" data-act="swap" data-bidx="${baseIdx}" title="Swap player">⇄</button>` : ''}
       </div>`;
       return `<tr>
-        <td><div class="p-cell"><span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · £${p.price.toFixed(1)}</div></div></div></td>
-        ${cells}
+        <td><div class="p-cell"><span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · £${p.price.toFixed(1)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
+        <td>${gwCell}</td>
         <td style="color:var(--gold);font-weight:700;font-family:var(--font-mono)">${hTot.toFixed(1)}</td>
         <td>${actions}</td>
       </tr>`;
     }).join('');
     document.getElementById('squadTable').innerHTML =
-      `<thead><tr><th>Player</th>${gwThs}<th>${state.horizon}GW</th><th>Actions</th></tr></thead><tbody>${rowsHtml}</tbody>`;
+      `<thead><tr><th>Player</th><th class="cur-gw">GW${gwNum}</th><th>${state.horizon}W</th><th>Edit</th></tr></thead><tbody>${rowsHtml}</tbody>`;
     document.getElementById('inspectorNote').innerHTML =
-      'Click any score for its simulated distribution. Use <b>L</b> (Lock), <b>S</b> (Sell GW1), or <b>⇄</b> (Swap) — or switch to <b>Top GW' + GW_LIST[wk.gwIdx] + '</b> to browse &amp; apply top picks.';
+      `Hover a row to <b>L</b>ock, <b>S</b>ell, or <b>⇄</b> Swap — or switch to <b>Top GW${gwNum}</b> to bring in top picks.`;
   }
 
   function renderTopPlayersTable(wk) {
@@ -1959,25 +2002,25 @@ OPTIMIZER_UI_JS = r'''
       const isLocked = state.locked.has(p.fpl_id);
       let actionHtml = '';
       if (inWk || inBase) {
-        actionHtml = `<span class="owned-pill">In Squad</span>`;
+        actionHtml = `<span class="owned-pill">Owned</span>`;
       } else if (state.baseSquad) {
-        actionHtml = `<button type="button" class="act-btn apply-btn" data-act="bring-in" data-fid="${p.fpl_id}" title="Swap into your base squad">+ Apply</button>`;
+        actionHtml = `<button type="button" class="act-btn apply-btn" data-act="bring-in" data-fid="${p.fpl_id}">+ Apply</button>`;
       } else {
-        actionHtml = `<button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}" title="Lock into Wildcard build">${isLocked ? 'Locked' : '+ Lock'}</button>`;
+        actionHtml = `<button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}">${isLocked ? 'Locked' : '+ Lock'}</button>`;
       }
       return `<tr>
         <td><div class="p-cell"><span class="rank-num">${idx + 1}</span><span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · £${p.price.toFixed(1)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
-        <td class="${state.topSort === 'gw' ? 'cur-gw' : ''}"><button class="score" style="font-size:13px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwPts.toFixed(2)}</button></td>
-        <td class="${state.topSort === 'horizon' ? 'cur-gw' : ''}" style="color:var(--gold);font-weight:700;font-family:var(--font-mono)">${hTot.toFixed(1)}</td>
+        <td><button class="score" style="font-size:13.5px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwPts.toFixed(1)}</button></td>
+        <td style="color:var(--gold);font-weight:700;font-family:var(--font-mono)">${hTot.toFixed(1)}</td>
         <td>${actionHtml}</td>
       </tr>`;
     }).join('') || `<tr><td colspan="4" class="no-results">No matching players</td></tr>`;
 
     document.getElementById('squadTable').innerHTML =
-      `<thead><tr><th>Top Players · GW${gwNum}</th><th class="${state.topSort === 'gw' ? 'cur-gw' : ''}">GW${gwNum}</th><th class="${state.topSort === 'horizon' ? 'cur-gw' : ''}">${state.horizon}GW</th><th>Team</th></tr></thead><tbody>${rowsHtml}</tbody>`;
+      `<thead><tr><th>Top Players</th><th class="${state.topSort === 'gw' ? 'cur-gw' : ''}">GW${gwNum}</th><th class="${state.topSort === 'horizon' ? 'cur-gw' : ''}">${state.horizon}W</th><th>Team</th></tr></thead><tbody>${rowsHtml}</tbody>`;
     document.getElementById('inspectorNote').innerHTML = state.baseSquad
-      ? `Showing top projected players for <b>GW${gwNum}</b>. Click <b>+ Apply</b> on any player to pick which squad slot to swap them in for.`
-      : `Showing top projected players for <b>GW${gwNum}</b>. Click <b>+ Lock</b> to pin a player into your Wildcard / FH squad, or load your team to swap players directly.`;
+      ? `Click <b>+ Apply</b> on any player to swap them straight into your squad.`
+      : `Click <b>+ Lock</b> to pin a player into your Wildcard squad.`;
   }
 
   // --- Load FPL Team via Cloudflare Worker ---
@@ -1994,16 +2037,10 @@ OPTIMIZER_UI_JS = r'''
     try {
       const res = await fetch(`${WORKER_URL}/fpl-team?id=${encodeURIComponent(id)}`);
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 405) {
-          throw new Error('Cloudflare Worker /fpl-team route is not deployed yet — run "wrangler deploy" in worker/.');
-        }
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       const ids = (data.picks || []).map(x => Number(x.fpl_id)).filter(fid => pool.has(fid));
-      if (ids.length !== 15) {
-        throw new Error(`Matched ${ids.length}/15 players from Team #${id}.`);
-      }
+      if (ids.length !== 15) throw new Error(`Matched ${ids.length}/15 players from Team #${id}.`);
+
       state.teamMeta = data;
       state.baseSquad = ids;
       state.bankTenths = Math.max(0, Math.round(Number(data.bank || 0) * 10));
@@ -2013,11 +2050,11 @@ OPTIMIZER_UI_JS = r'''
       state.locked.clear();
       state.forceSell.clear();
 
+      document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
       document.getElementById('budgetInput').value = (state.budgetTenths / 10).toFixed(1);
-      syncSeg('ftSeg', 'ft', state.ft);
       try { localStorage.setItem('fpl_team_id', id); } catch {}
 
-      setStatus(`Loaded <b>${esc(data.team_name)}</b> (${esc(data.manager_name)}, GW${data.picks_gw} picks). Set your horizon &amp; transfer cap, then click <b>Optimize ${state.horizon} Weeks</b>.`, 'ok');
+      setStatus(`Loaded <b>${esc(data.team_name)}</b> (GW${data.picks_gw} picks · ${state.ft} FT · £${(state.bankTenths / 10).toFixed(1)}m bank).`, 'ok');
       recomputeHoldOnly();
     } catch (err) {
       setStatus(esc(err.message || 'Could not load team.'), 'err');
@@ -2052,7 +2089,7 @@ OPTIMIZER_UI_JS = r'''
     const gwi = activeGwIndices();
     const inH = gwi.reduce((s, i) => s + (inP.xpts[i] || 0), 0);
     document.getElementById('swapTitle').textContent = `Bring In ${inP.web_name} (${inP.team_short})`;
-    document.getElementById('swapSubtitle').textContent = `${inP.position} · £${inP.price.toFixed(1)}m · ${inH.toFixed(2)} pts (${state.horizon}-GW) · Choose who to sell:`;
+    document.getElementById('swapSubtitle').textContent = `${inP.position} · £${inP.price.toFixed(1)}m · ${inH.toFixed(1)} pts (${state.horizon}W) · Pick who to sell:`;
     document.getElementById('swapSearch').hidden = true;
     renderSwapModalList();
     document.getElementById('swapModal').showModal();
@@ -2082,8 +2119,8 @@ OPTIMIZER_UI_JS = r'''
           ? `Need £${(-nb / 10).toFixed(1)}m more`
           : (clubFull ? `Max 3 ${inP.team_short}` : `Bank after: £${(nb / 10).toFixed(1)}m`);
         return `<button type="button" class="swap-item" data-bidx="${bidx}" data-in="${inP.fpl_id}" ${dis ? 'disabled' : ''}>
-          <div><b>Sell ${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · £${p.price.toFixed(1)}m · ${outH.toFixed(2)} pts · ${esc(reason)}</span></div>
-          <div class="pts">${delta >= 0 ? '+' : ''}${delta.toFixed(2)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${state.horizon}-GW Δ</span></div>
+          <div><b>Sell ${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · £${p.price.toFixed(1)}m · ${outH.toFixed(1)} pts · ${esc(reason)}</span></div>
+          <div class="pts">${delta >= 0 ? '+' : ''}${delta.toFixed(1)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${state.horizon}W Δ</span></div>
         </button>`;
       }).join('');
       return;
@@ -2111,7 +2148,7 @@ OPTIMIZER_UI_JS = r'''
       const reason = tooExp ? `Need £${((p.price_t - avail) / 10).toFixed(1)}m more` : (clubFull ? `Max 3 ${p.team_short}` : `Bank £${((avail - p.price_t) / 10).toFixed(1)}m`);
       return `<button type="button" class="swap-item" data-bidx="${baseIdx}" data-in="${p.fpl_id}" ${dis ? 'disabled' : ''}>
         <div><b>${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · £${p.price.toFixed(1)}m · ${esc(reason)}</span></div>
-        <div class="pts">${hTot.toFixed(2)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${delta.toFixed(2)} Δ</span></div>
+        <div class="pts">${hTot.toFixed(1)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${delta.toFixed(1)} Δ</span></div>
       </button>`;
     }).join('') || '<div style="padding:20px;text-align:center;color:var(--ink-2)">No matching players</div>';
   }
@@ -2123,7 +2160,7 @@ OPTIMIZER_UI_JS = r'''
   document.getElementById('btnLoadBest').addEventListener('click', () => {
     const btn = document.getElementById('btnLoadBest');
     btn.disabled = true;
-    btn.textContent = 'Building…';
+    btn.textContent = 'building…';
     setTimeout(() => {
       try {
         const wc = optimizeWildcard(pool, [0], 1000, { useBench: state.useBench });
@@ -2136,15 +2173,34 @@ OPTIMIZER_UI_JS = r'''
         state.loadedSnapshot = { squad: [...wc.squad], bankTenths: state.bankTenths, ft: 1 };
         state.locked.clear();
         state.forceSell.clear();
+        document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
         document.getElementById('budgetInput').value = '100.0';
-        syncSeg('ftSeg', 'ft', 1);
-        setStatus(`Loaded optimal GW${GW_LIST[0]} £100m template. Choose your horizon &amp; total transfer limit, then click <b>Optimize ${state.horizon} Weeks</b>.`, 'ok');
+        setStatus(`Loaded optimal GW${GW_LIST[0]} £100m template.`, 'ok');
         recomputeHoldOnly();
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Load £100m Template';
+        btn.textContent = 'or try £100m template';
       }
     }, 15);
+  });
+
+  document.getElementById('btnOptions').addEventListener('click', () => {
+    state.drawerOpen = !state.drawerOpen;
+    updateControls();
+  });
+
+  document.getElementById('mtMinus').addEventListener('click', () => {
+    if (state.mtIdx > 0) { state.mtIdx--; updateControls(); }
+  });
+  document.getElementById('mtPlus').addEventListener('click', () => {
+    if (state.mtIdx < MT_STEPS.length - 1) { state.mtIdx++; updateControls(); }
+  });
+
+  document.getElementById('ftMinus').addEventListener('click', () => {
+    if (state.ft > 0) { state.ft--; updateControls(); }
+  });
+  document.getElementById('ftPlus').addEventListener('click', () => {
+    if (state.ft < 5) { state.ft++; updateControls(); }
   });
 
   document.getElementById('btnResetSquad').addEventListener('click', () => {
@@ -2153,15 +2209,15 @@ OPTIMIZER_UI_JS = r'''
     state.bankTenths = state.loadedSnapshot.bankTenths;
     state.ft = state.loadedSnapshot.ft;
     state.forceSell.clear();
-    syncSeg('ftSeg', 'ft', state.ft);
-    setStatus('Reverted squad back to your originally loaded 15.', 'ok');
+    document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
+    setStatus('Reverted to your originally loaded 15.', 'ok');
     recomputeHoldOnly();
   });
 
   document.getElementById('btnResetConstraints').addEventListener('click', () => {
     state.locked.clear();
     state.forceSell.clear();
-    updateControlsVisibility();
+    updateControls();
     if (state.plans[state.activePlanKey]) renderWorkspace();
   });
 
@@ -2170,7 +2226,7 @@ OPTIMIZER_UI_JS = r'''
     if (!b) return;
     state.mode = b.dataset.mode;
     syncSeg('modeSeg', 'mode', state.mode);
-    updateControlsVisibility();
+    updateControls();
   });
 
   document.getElementById('horizonSeg').addEventListener('click', e => {
@@ -2178,23 +2234,9 @@ OPTIMIZER_UI_JS = r'''
     if (!b) return;
     state.horizon = Math.min(Number(b.dataset.h), GW_LIST.length);
     syncSeg('horizonSeg', 'h', state.horizon);
-    updateControlsVisibility();
+    updateControls();
     if (state.plans.best) runOptimize();
     else if (state.baseSquad) recomputeHoldOnly();
-  });
-
-  document.getElementById('maxTransfersSeg').addEventListener('click', e => {
-    const b = e.target.closest('button[data-mt]');
-    if (!b) return;
-    state.maxTotalTransfers = b.dataset.mt === 'any' ? null : Number(b.dataset.mt);
-    syncSeg('maxTransfersSeg', 'mt', b.dataset.mt);
-  });
-
-  document.getElementById('ftSeg').addEventListener('click', e => {
-    const b = e.target.closest('button[data-ft]');
-    if (!b) return;
-    state.ft = Number(b.dataset.ft);
-    syncSeg('ftSeg', 'ft', state.ft);
   });
 
   document.getElementById('hitsSeg').addEventListener('click', e => {
@@ -2202,6 +2244,7 @@ OPTIMIZER_UI_JS = r'''
     if (!b) return;
     state.maxHits = Number(b.dataset.hits);
     syncSeg('hitsSeg', 'hits', state.maxHits);
+    updateControls();
   });
 
   document.getElementById('benchSeg').addEventListener('click', e => {
@@ -2209,8 +2252,15 @@ OPTIMIZER_UI_JS = r'''
     if (!b) return;
     state.useBench = b.dataset.bench !== 'xi';
     syncSeg('benchSeg', 'bench', b.dataset.bench);
+    updateControls();
     if (state.plans.best) runOptimize();
     else if (state.baseSquad) recomputeHoldOnly();
+  });
+
+  document.getElementById('bankInput').addEventListener('change', () => {
+    state.bankTenths = Math.max(0, Math.round(Number(document.getElementById('bankInput').value || 0) * 10));
+    syncBanner();
+    updateControls();
   });
 
   document.getElementById('btnOptimize').addEventListener('click', runOptimize);
@@ -2237,12 +2287,11 @@ OPTIMIZER_UI_JS = r'''
     state.bankTenths = wk0.bankAfter;
     state.ft = Math.max(0, state.ft - wk0.moves.length);
     state.forceSell.clear();
-    syncSeg('ftSeg', 'ft', state.ft);
-    setStatus(`Applied ${wk0.moves.length} GW${GW_LIST[0]} transfer${wk0.moves.length === 1 ? '' : 's'} to your base squad.`, 'ok');
+    document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
+    setStatus(`Applied ${wk0.moves.length} GW${GW_LIST[0]} transfer${wk0.moves.length === 1 ? '' : 's'} to your squad.`, 'ok');
     recomputeHoldOnly();
   });
 
-  // Inspector tabs & Top Players filters
   document.getElementById('inspectorTabs').addEventListener('click', e => {
     const b = e.target.closest('button[data-itab]');
     if (!b) return;
@@ -2320,8 +2369,9 @@ OPTIMIZER_UI_JS = r'''
     state.bankTenths = state.bankTenths + outP.price_t - inP.price_t;
     state.forceSell.delete(outP.fpl_id);
     state.locked.delete(outP.fpl_id);
+    document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
     document.getElementById('swapModal').close();
-    setStatus(`Applied <b>${esc(outP.web_name)} → ${esc(inP.web_name)}</b> (Bank £${(state.bankTenths / 10).toFixed(1)}m).`, 'ok');
+    setStatus(`Applied <b>${esc(outP.web_name)} → ${esc(inP.web_name)}</b> (ITB £${(state.bankTenths / 10).toFixed(1)}m).`, 'ok');
     recomputeHoldOnly();
   });
   document.getElementById('swapClose').addEventListener('click', () => document.getElementById('swapModal').close());
@@ -2331,7 +2381,7 @@ OPTIMIZER_UI_JS = r'''
     const savedId = localStorage.getItem('fpl_team_id');
     if (savedId) document.getElementById('fplTeamId').value = savedId;
   } catch {}
-  updateControlsVisibility();
+  updateControls();
   if (location.hash === '#my-team') setTab('my-team');
 })();
 '''

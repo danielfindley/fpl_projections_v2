@@ -307,6 +307,7 @@ _HTML = r'''<!doctype html>
   --shadow-card:0 1px 0 rgba(255,255,255,.04) inset,0 12px 32px rgba(0,0,0,.28);
 }
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
 body{
   background:var(--bg);
   background-image:
