@@ -4,11 +4,20 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Optional
 
 import numpy as np
+import pandas as pd
 
 from .five_week import ROLE_COLORS, ROLE_NAMES, WeekForecast
+from .five_week_optimizer_ui import (
+    DEFAULT_FPL_WORKER_URL,
+    OPTIMIZER_CSS,
+    OPTIMIZER_HTML,
+    OPTIMIZER_SOLVER_JS,
+    OPTIMIZER_UI_JS,
+)
+from .viz import _KITS
 
 
 def _histogram(samples: np.ndarray, scale: float = 1.0) -> List[Dict]:
@@ -36,10 +45,112 @@ def _distribution(samples: np.ndarray, scale: float = 1.0,
     }
 
 
+def attach_fpl_catalog(
+    payload: Dict,
+    bootstrap: Optional[Dict] = None,
+    fetch_live: bool = True,
+    worker_url: str = DEFAULT_FPL_WORKER_URL,
+) -> Dict:
+    """Attach FPL ``fpl_id``, ``price``, ``web_name``, ``team_short`` and extras.
+
+    Every forecast player is matched onto FPL's ``bootstrap-static`` element
+    table via ``FPLPipeline._match_fpl_actuals``, and the remaining unprojected
+    FPL elements are appended under ``fpl_extras`` so any manager's 15-man
+    squad resolves 15/15 cleanly inside the client-side optimizer.
+    """
+    payload.setdefault("meta", {})
+    payload["meta"]["worker_url"] = worker_url
+    payload["meta"]["kits"] = {k: list(v) for k, v in _KITS.items()}
+
+    if bootstrap is None and fetch_live:
+        try:
+            import requests
+            resp = requests.get(
+                "https://fantasy.premierleague.com/api/bootstrap-static/",
+                timeout=20,
+            )
+            resp.raise_for_status()
+            bootstrap = resp.json()
+        except Exception:
+            bootstrap = None
+
+    if not bootstrap or "elements" not in bootstrap:
+        payload.setdefault("fpl_extras", [])
+        return payload
+
+    from .pipeline import FPLPipeline
+
+    teams = {t["id"]: t["name"] for t in bootstrap.get("teams", [])}
+    shorts = {t["id"]: t["short_name"] for t in bootstrap.get("teams", [])}
+    pos_map = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
+    fpl_rows = [
+        {
+            "fpl_id": int(e["id"]),
+            "player_name": f"{e.get('first_name', '')} {e.get('second_name', '')}".strip(),
+            "web_name": str(e.get("web_name") or ""),
+            "team": str(teams.get(e.get("team"), "")),
+            "team_short": str(shorts.get(e.get("team"), "")),
+            "position": pos_map.get(int(e.get("element_type", 3)), "MID"),
+            "price": round(float(e.get("now_cost", 45)) / 10.0, 1),
+            "status": str(e.get("status") or "a"),
+            "chance": (
+                int(e["chance_of_playing_next_round"])
+                if e.get("chance_of_playing_next_round") is not None
+                else None
+            ),
+            "news": str(e.get("news") or ""),
+        }
+        for e in bootstrap["elements"]
+    ]
+    fpl_df = pd.DataFrame(fpl_rows)
+    players = payload.get("players", [])
+    matched_fpl_ids = set()
+
+    if players and len(fpl_df):
+        matcher = FPLPipeline("data")
+        p_names = pd.Series([p.get("name", "") for p in players])
+        p_teams = pd.Series([p.get("team", "") for p in players])
+        hits = matcher._match_fpl_actuals(p_names, fpl_df, p_teams)
+        for player, row_idx in zip(players, hits):
+            if row_idx is None:
+                continue
+            r = fpl_df.iloc[int(row_idx)]
+            fid = int(r["fpl_id"])
+            matched_fpl_ids.add(fid)
+            player["fpl_id"] = fid
+            player["web_name"] = str(r["web_name"])
+            player["position"] = str(r["position"])
+            player["price"] = float(r["price"])
+            player["team_short"] = str(r["team_short"])
+            player["status"] = str(r["status"])
+            player["chance"] = None if pd.isna(r["chance"]) else int(r["chance"])
+            player["news"] = str(r["news"])
+
+    payload["fpl_extras"] = [
+        {
+            "fpl_id": r["fpl_id"],
+            "name": r["player_name"],
+            "web_name": r["web_name"],
+            "team": r["team"],
+            "team_short": r["team_short"],
+            "position": r["position"],
+            "price": r["price"],
+            "status": r["status"],
+            "chance": r["chance"],
+            "news": r["news"],
+        }
+        for r in fpl_rows
+        if r["fpl_id"] not in matched_fpl_ids
+    ]
+    return payload
+
+
 def build_report_payload(
     forecasts: Dict[int, WeekForecast],
     season: str,
     model_metrics: Dict,
+    bootstrap: Optional[Dict] = None,
+    attach_fpl: bool = True,
 ) -> Dict:
     """Combine fixture rows and simulations into one player-level report payload."""
     gameweeks = sorted(forecasts)
@@ -119,7 +230,7 @@ def build_report_payload(
                 _, teams = fixture_id.split(":", 1)
                 fixture_options[fixture_id] = f"GW{week['gameweek']} · {teams.replace('|', ' v ')}"
 
-    return {
+    payload = {
         "meta": {
             "season": season,
             "gameweeks": gameweeks,
@@ -135,13 +246,26 @@ def build_report_payload(
         ],
         "players": sorted(players.values(), key=lambda player: player["average_xpts"], reverse=True),
     }
+    if attach_fpl:
+        attach_fpl_catalog(payload, bootstrap=bootstrap, fetch_live=(bootstrap is None))
+    return payload
 
 
 def render_five_week_html(payload: Dict, output_path: Path) -> Path:
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if "kits" not in payload.get("meta", {}):
+        payload.setdefault("meta", {})["kits"] = {k: list(v) for k, v in _KITS.items()}
+    if "worker_url" not in payload.get("meta", {}):
+        payload.setdefault("meta", {})["worker_url"] = DEFAULT_FPL_WORKER_URL
     data_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
-    html = _HTML.replace("__REPORT_DATA__", data_json)
+    html = (
+        _HTML.replace("__OPTIMIZER_CSS__", OPTIMIZER_CSS)
+        .replace("__OPTIMIZER_HTML__", OPTIMIZER_HTML)
+        .replace("__OPTIMIZER_SOLVER_JS__", OPTIMIZER_SOLVER_JS)
+        .replace("__OPTIMIZER_UI_JS__", OPTIMIZER_UI_JS)
+        .replace("__REPORT_DATA__", data_json)
+    )
     output_path.write_text(html, encoding="utf-8")
     return output_path
 
@@ -218,26 +342,34 @@ dialog::backdrop{background:rgba(1,4,9,.75)}
 .role strong{display:block;color:#e6edf3}
 .method{margin-top:16px;padding-top:12px;border-top:1px solid #21262d;color:#8b949e;font-size:11px}
 @media(max-width:820px){.summary{grid-template-columns:repeat(2,1fr)}.toolbar{grid-template-columns:1fr 1fr}.toolbar input{grid-column:1/-1}.metrics,.roles{grid-template-columns:repeat(2,1fr)}.legend{display:block}.legend span{display:block;margin-top:4px}}
+__OPTIMIZER_CSS__
 </style>
 </head>
 <body>
 <main class="shell">
   <header class="hero">
     <h1>FPL 5-Gameweek Forecast</h1>
-    <p>Fixture-level projections with playing-time uncertainty carried forward. Click any points number to see its simulated distribution.</p>
+    <p>Fixture-level projections with playing-time uncertainty carried forward. Click any points number to see its simulated distribution, or switch to <strong>My Team &amp; Optimizer</strong> to plan 1&ndash;5 week transfers.</p>
     <div class="badge" id="generatedBadge"></div>
+    <nav class="page-tabs" aria-label="Views">
+      <button type="button" class="page-tab active" data-tab="forecast">Forecast Table</button>
+      <button type="button" class="page-tab" data-tab="my-team">My Team &amp; Optimizer <span class="pill">1&ndash;5 GW</span></button>
+    </nav>
   </header>
-  <section class="summary" id="summary"></section>
-  <section class="toolbar" aria-label="Table filters">
-    <input class="control" id="search" type="search" placeholder="Search player or team…">
-    <select class="control" id="teamFilter"><option value="">All teams</option></select>
-    <select class="control" id="positionFilter"><option value="">All positions</option><option>GK</option><option>DEF</option><option>MID</option><option>FWD</option></select>
-    <select class="control" id="fixtureFilter"><option value="">All fixtures</option></select>
+  <section class="view-pane" id="paneForecast">
+    <section class="summary" id="summary"></section>
+    <section class="toolbar" aria-label="Table filters">
+      <input class="control" id="search" type="search" placeholder="Search player or team…">
+      <select class="control" id="teamFilter"><option value="">All teams</option></select>
+      <select class="control" id="positionFilter"><option value="">All positions</option><option>GK</option><option>DEF</option><option>MID</option><option>FWD</option></select>
+      <select class="control" id="fixtureFilter"><option value="">All fixtures</option></select>
+    </section>
+    <div class="table-wrap">
+      <table><thead><tr id="headRow"><th data-key="name"><button>Player</button></th></tr></thead><tbody id="body"></tbody></table>
+    </div>
+    <div class="legend"><span><strong id="visibleCount"></strong> players shown · Default sort: average xPts</span><span>Pts are unconditional: a zero-minute outcome is included in every distribution.</span></div>
   </section>
-  <div class="table-wrap">
-    <table><thead><tr id="headRow"><th data-key="name"><button>Player</button></th></tr></thead><tbody id="body"></tbody></table>
-  </div>
-  <div class="legend"><span><strong id="visibleCount"></strong> players shown · Default sort: average xPts</span><span>Pts are unconditional: a zero-minute outcome is included in every distribution.</span></div>
+__OPTIMIZER_HTML__
 </main>
 <dialog id="distributionModal">
   <div class="modal-head"><div><h2 id="modalTitle"></h2><p id="modalSubtitle"></p></div><button class="close" id="modalClose" aria-label="Close">×</button></div>
@@ -254,11 +386,13 @@ const head=document.getElementById('headRow');for(const gw of gws)head.insertAdj
 const teams=[...new Set(report.players.map(p=>p.team))].sort();document.getElementById('teamFilter').insertAdjacentHTML('beforeend',teams.map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join(''));
 document.getElementById('fixtureFilter').insertAdjacentHTML('beforeend',report.fixtures.map(f=>`<option value="${esc(f.id)}">${esc(f.label)}</option>`).join(''));
 function valueFor(p,key){if(key==='name')return p.name.toLowerCase();if(key==='total')return p.five_week_total;if(key==='avg')return p.average_xpts;if(key.startsWith('gw:'))return p.weeks[key.slice(3)]?.xpts??-999;return 0}
-function render(){const q=document.getElementById('search').value.trim().toLowerCase(),team=document.getElementById('teamFilter').value,pos=document.getElementById('positionFilter').value,fixture=document.getElementById('fixtureFilter').value;let rows=report.players.filter(p=>(!q||`${p.name} ${p.team}`.toLowerCase().includes(q))&&(!team||p.team===team)&&(!pos||p.position===pos)&&(!fixture||Object.values(p.weeks).some(w=>w.fixture_ids.includes(fixture))));rows.sort((a,b)=>{const av=valueFor(a,sortKey),bv=valueFor(b,sortKey),d=typeof av==='string'?av.localeCompare(bv):av-bv;return sortDir==='asc'?d:-d});document.querySelectorAll('th').forEach(th=>th.classList.toggle('sorted',th.dataset.key===sortKey));const body=document.getElementById('body');if(!rows.length){body.innerHTML=`<tr><td class="no-results" colspan="${gws.length+3}">No players match these filters.</td></tr>`}else body.innerHTML=rows.map(p=>{const weeks=gws.map(gw=>{const w=p.weeks[String(gw)];return w?`<td class="gwcell"><button class="score" data-player="${esc(p.id)}" data-scope="gw:${gw}">${fmt(w.xpts)}</button><div class="fixture" title="${esc(w.fixture)}">${esc(w.fixture)}</div><div class="subline">${pct(w.appearance)} play · ${Math.round(w.minutes)} xMin</div></td>`:'<td class="empty">—</td>'}).join('');return `<tr><td><div class="player"><span class="pos">${esc(p.position)}</span><div><div class="name">${esc(p.name)}</div><div class="team">${esc(p.team)}</div></div></div></td>${weeks}<td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="total">${fmt(p.five_week_total)}</button><div class="subline">P30+ ${pct(p.total.upside)}</div></td><td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="average">${fmt(p.average_xpts)}</button><div class="subline">per GW</div></td></tr>`}).join('');document.getElementById('visibleCount').textContent=rows.length}
+function render(){const q=document.getElementById('search').value.trim().toLowerCase(),team=document.getElementById('teamFilter').value,pos=document.getElementById('positionFilter').value,fixture=document.getElementById('fixtureFilter').value;let rows=report.players.filter(p=>(!q||`${p.name} ${p.team}`.toLowerCase().includes(q))&&(!team||p.team===team)&&(!pos||p.position===pos)&&(!fixture||Object.values(p.weeks).some(w=>w.fixture_ids.includes(fixture))));rows.sort((a,b)=>{const av=valueFor(a,sortKey),bv=valueFor(b,sortKey),d=typeof av==='string'?av.localeCompare(bv):av-bv;return sortDir==='asc'?d:-d});document.querySelectorAll('th').forEach(th=>th.classList.toggle('sorted',th.dataset.key===sortKey));const body=document.getElementById('body');if(!rows.length){body.innerHTML=`<tr><td class="no-results" colspan="${gws.length+3}">No players match these filters.</td></tr>`}else body.innerHTML=rows.map(p=>{const weeks=gws.map(gw=>{const w=p.weeks[String(gw)];return w?`<td class="gwcell"><button class="score" data-player="${esc(p.id)}" data-scope="gw:${gw}">${fmt(w.xpts)}</button><div class="fixture" title="${esc(w.fixture)}">${esc(w.fixture)}</div><div class="subline">${pct(w.appearance)} play · ${Math.round(w.minutes)} xMin</div></td>`:'<td class="empty">—</td>'}).join('');const priceMeta=p.price!=null?` · £${Number(p.price).toFixed(1)}m`:'';return `<tr><td><div class="player"><span class="pos">${esc(p.position)}</span><div><div class="name">${esc(p.name)}</div><div class="team">${esc(p.team)}${priceMeta}</div></div></div></td>${weeks}<td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="total">${fmt(p.five_week_total)}</button><div class="subline">P30+ ${pct(p.total.upside)}</div></td><td class="totals"><button class="score total-score" data-player="${esc(p.id)}" data-scope="average">${fmt(p.average_xpts)}</button><div class="subline">per GW</div></td></tr>`}).join('');document.getElementById('visibleCount').textContent=rows.length}
 document.querySelectorAll('th button').forEach(btn=>btn.addEventListener('click',()=>{const key=btn.parentElement.dataset.key;if(sortKey===key)sortDir=sortDir==='desc'?'asc':'desc';else{sortKey=key;sortDir=key==='name'?'asc':'desc'}render()}));document.querySelectorAll('.control').forEach(el=>el.addEventListener(el.tagName==='INPUT'?'input':'change',render));
 function metric(label,value){return `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`}
 function makeChart(d){const h=d.histogram;if(!h.length)return '';const W=650,H=235,pad={l:34,r:8,t:10,b:28},max=Math.max(...h.map(x=>x.probability),.01),bw=(W-pad.l-pad.r)/h.length;let bars=h.map((x,i)=>{const bh=(H-pad.t-pad.b)*x.probability/max,xx=pad.l+i*bw,yy=H-pad.b-bh;return `<rect class="bar" x="${xx+1}" y="${yy}" width="${Math.max(bw-2,1)}" height="${bh}"><title>${x.value} pts: ${pct(x.probability)}</title></rect>`}).join('');const step=Math.max(1,Math.ceil(h.length/9));let labels=h.map((x,i)=>i%step===0?`<text x="${pad.l+(i+.5)*bw}" y="${H-8}" text-anchor="middle">${x.value}</text>`:'').join('');return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Points probability distribution"><line class="axis" x1="${pad.l}" y1="${H-pad.b}" x2="${W-pad.r}" y2="${H-pad.b}"/>${bars}${labels}<text x="4" y="18">${pct(max)}</text></svg>`}
 function openDistribution(playerId,scope){const p=byId.get(playerId);let d,subtitle,roles=null;if(scope.startsWith('gw:')){const gw=scope.slice(3),w=p.weeks[gw];d=w.distribution;subtitle=`GW${gw} · ${w.fixture} · ${pct(w.appearance)} chance to play`;roles=w.roles}else if(scope==='total'){d=p.total;subtitle=`GW${gws[0]}–GW${gws.at(-1)} total`}else{d=p.average;subtitle=`Average per gameweek · GW${gws[0]}–GW${gws.at(-1)}`};document.getElementById('modalTitle').textContent=p.name;document.getElementById('modalSubtitle').textContent=subtitle;document.getElementById('modalMetrics').innerHTML=metric('Mean',fmt(d.mean))+metric('Median',fmt(d.median))+metric('P10',fmt(d.p10))+metric('P90',fmt(d.p90))+metric(d.upside_label,pct(d.upside));document.getElementById('chart').innerHTML=makeChart(d);document.getElementById('roles').innerHTML=roles?roles.map((v,i)=>`<div class="role"><i style="background:${report.meta.role_colors[i]}"></i><span>${report.meta.role_names[i]}</span><strong>${pct(v)}</strong></div>`).join(''):'';document.getElementById('distributionModal').showModal()}
 document.getElementById('body').addEventListener('click',e=>{const btn=e.target.closest('.score');if(btn)openDistribution(btn.dataset.player,btn.dataset.scope)});document.getElementById('modalClose').addEventListener('click',()=>document.getElementById('distributionModal').close());document.getElementById('distributionModal').addEventListener('click',e=>{if(e.target===e.currentTarget)e.currentTarget.close()});render();
+__OPTIMIZER_SOLVER_JS__
+__OPTIMIZER_UI_JS__
 </script>
 </body></html>'''

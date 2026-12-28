@@ -1,0 +1,228 @@
+"""Unit tests for the five-week FPL team lookup & 1-5 GW transfer optimizer."""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from src.five_week_viz import attach_fpl_catalog, render_five_week_html
+
+
+def _synthetic_bootstrap_and_payload():
+    """Build a compact deterministic 20-club, 36-player synthetic catalog + 5-GW payload."""
+    teams = [
+        (i + 1, f"Club {i + 1}", f"C{i + 1:02d}")
+        for i in range(12)
+    ]
+    # 6 GK, 12 DEF, 12 MID, 6 FWD = 36 players across 12 clubs (3 per club max, plenty of combos)
+    pos_specs = [
+        (1, "GK", 6),
+        (2, "DEF", 12),
+        (3, "MID", 12),
+        (4, "FWD", 6),
+    ]
+    elements = []
+    players = []
+    fpl_id = 1
+    for etype, pos, count in pos_specs:
+        for k in range(count):
+            club_idx = (fpl_id - 1) % len(teams)
+            tid, tname, tshort = teams[club_idx]
+            price_t = 40 + (k % 6) * 10 + (15 if etype >= 3 else 0)  # £4.0m .. £10.5m
+            first = f"P{fpl_id}"
+            second = f"{pos}{k + 1}"
+            full_name = f"{first} {second}"
+            elements.append({
+                "id": fpl_id,
+                "first_name": first,
+                "second_name": second,
+                "web_name": second,
+                "team": tid,
+                "element_type": etype,
+                "now_cost": price_t,
+                "status": "a",
+                "chance_of_playing_next_round": 100,
+                "news": "",
+            })
+            # Leave the last 2 players out of forecast to test fpl_extras fallback
+            if fpl_id <= 34:
+                # Deliberately set one player's position to '<NA>' to verify bootstrap repair
+                raw_pos = "<NA>" if fpl_id == 10 else pos
+                weeks = {}
+                for gi, gw in enumerate([18, 19, 20, 21, 22]):
+                    base = 2.0 + (k % 5) * 0.8 + (0.6 if etype >= 3 else 0.0)
+                    swing = 1.8 if ((k + gi) % 4 == 0) else 0.0
+                    val = round(base + swing, 2)
+                    weeks[str(gw)] = {
+                        "xpts": val,
+                        "mean": val,
+                        "median": val,
+                        "p10": 1.0,
+                        "p90": round(val * 2.1, 2),
+                        "xmins": 85.0,
+                        "p_start": 0.9,
+                        "fixture": f"C{((club_idx + gi + 1) % len(teams)) + 1:02d} (H)",
+                        "fixtures_count": 1,
+                        "probs": [0.1, 0.2, 0.4, 0.2, 0.1],
+                    }
+                tot = round(sum(w["xpts"] for w in weeks.values()), 2)
+                players.append({
+                    "id": str(1000 + fpl_id),
+                    "name": full_name,
+                    "team": tname,
+                    "position": raw_pos,
+                    "total_xpts": tot,
+                    "total_dist": {"mean": tot, "median": tot, "p10": 8.0, "p90": tot * 1.5, "probs": [0.2] * 5},
+                    "weeks": weeks,
+                })
+            fpl_id += 1
+
+    bootstrap = {
+        "teams": [{"id": tid, "name": tname, "short_name": tshort} for tid, tname, tshort in teams],
+        "elements": elements,
+    }
+    payload = {
+        "meta": {
+            "gameweeks": [18, 19, 20, 21, 22],
+            "generated_at": "2026-12-27T19:00:00Z",
+            "n_sims": 1000,
+        },
+        "players": players,
+    }
+    return bootstrap, payload
+
+
+def test_attach_fpl_catalog_matches_repairs_pos_and_adds_extras():
+    bootstrap, payload = _synthetic_bootstrap_and_payload()
+    enriched = attach_fpl_catalog(payload, bootstrap=bootstrap, fetch_live=False)
+
+    assert len(enriched["players"]) == 34
+    assert all(p.get("fpl_id") is not None for p in enriched["players"])
+    assert all(p.get("price") is not None for p in enriched["players"])
+    # Player #10 had '<NA>' position and must be repaired to official FPL 'DEF'
+    p10 = next(p for p in enriched["players"] if p["fpl_id"] == 10)
+    assert p10["position"] == "DEF"
+    assert all(p["position"] in {"GK", "DEF", "MID", "FWD"} for p in enriched["players"])
+
+    # The 2 players omitted from forecast should appear in fpl_extras
+    extras = enriched.get("fpl_extras", [])
+    assert {e["fpl_id"] for e in extras} == {35, 36}
+    assert "worker_url" in enriched["meta"]
+    assert "kits" in enriched["meta"] and len(enriched["meta"]["kits"]) >= 10
+
+
+def test_render_html_and_js_solver_invariants(tmp_path: Path):
+    bootstrap, payload = _synthetic_bootstrap_and_payload()
+    enriched = attach_fpl_catalog(payload, bootstrap=bootstrap, fetch_live=False)
+    out_html = tmp_path / "five_week_test.html"
+    render_five_week_html(enriched, out_html)
+
+    text = out_html.read_text(encoding="utf-8")
+    assert 'id="paneForecast"' in text
+    assert 'id="paneMyTeam"' in text
+    assert 'id="btnOptimize"' in text
+    assert not re.findall(r"__[A-Z0-9_]+__", text)
+
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const dm = html.match(/<script id="reportData" type="application\/json">([\s\S]*?)<\/script>/);
+if (!dm) throw new Error('Missing reportData');
+const report = JSON.parse(dm[1]);
+
+const sm = html.match(/<script>([\s\S]*?)<\/script>/);
+if (!sm) throw new Error('Missing <script>');
+const fullScript = sm[1];
+new vm.Script(fullScript);
+
+const s0 = fullScript.indexOf('const FORMATIONS =');
+const s1 = fullScript.indexOf('// === My Team & 1-5 Week Optimizer UI Controller ===');
+const solverCode = fullScript.slice(s0, s1) + '\nmodule.exports = { buildPlayerPool, evalWeek, evalWeekFast, optimizeWildcard, optimizeTransferPlan, evaluateHoldPlan, squadCost };';
+const mod = { exports: {} };
+new vm.Script(solverCode).runInNewContext({ module: mod, exports: mod.exports, console, performance });
+const S = mod.exports;
+
+const { pool, gws } = S.buildPlayerPool(report);
+const fast = pool._fast;
+if (pool.size !== 36) throw new Error('Expected 36 players in pool, got ' + pool.size);
+
+// 1. Verify evalWeekFast === evalWeek on 50 random squads across all 5 GWs & bench modes
+const byPos = { GK: [], DEF: [], MID: [], FWD: [] };
+for (const p of pool.values()) byPos[p.position].push(p);
+let seed = 7;
+const rng = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+for (let t = 0; t < 50; t++) {
+  const sq = [];
+  const used = new Set();
+  for (const [pos, cnt] of [['GK', 2], ['DEF', 5], ['MID', 5], ['FWD', 3]]) {
+    let added = 0;
+    while (added < cnt) {
+      const p = byPos[pos][Math.floor(rng() * byPos[pos].length)];
+      if (!used.has(p.fpl_id)) { used.add(p.fpl_id); sq.push(p.fpl_id); added++; }
+    }
+  }
+  const sqIdx = new Int16Array(15);
+  for (let i = 0; i < 15; i++) sqIdx[i] = fast.fplToIdx.get(sq[i]);
+  for (let g = 0; g < gws.length; g++) {
+    for (const ub of [true, false]) {
+      const d = Math.abs(S.evalWeek(sq, g, pool, ub).eff - S.evalWeekFast(sqIdx, g, fast, ub));
+      if (d > 1e-9) throw new Error('evalWeekFast drift: ' + d);
+    }
+  }
+}
+
+function checkSquad(sq, maxBudgetT) {
+  if (sq.length !== 15 || new Set(sq).size !== 15) throw new Error('Invalid squad uniqueness/length');
+  const pc = { GK: 0, DEF: 0, MID: 0, FWD: 0 };
+  const cc = new Map();
+  let cost = 0;
+  for (const id of sq) {
+    const p = pool.get(id);
+    pc[p.position]++;
+    cc.set(p.team_short, (cc.get(p.team_short) || 0) + 1);
+    cost += p.price_t;
+  }
+  if (pc.GK !== 2 || pc.DEF !== 5 || pc.MID !== 5 || pc.FWD !== 3) throw new Error('Bad quotas');
+  for (const c of cc.values()) if (c > 3) throw new Error('Club cap > 3');
+  if (maxBudgetT != null && cost > maxBudgetT) throw new Error('Over budget');
+}
+
+// 2. Wildcard test with locked player & budget cap
+const wc = S.optimizeWildcard(pool, [0, 1, 2, 3, 4], 980, { locked: [1], useBench: true });
+if (!wc) throw new Error('Wildcard failed');
+checkSquad(wc.squad, 980);
+if (!wc.squad.includes(1)) throw new Error('Wildcard ignored lock');
+
+// 3. Transfer plan from a weak starting squad (incl. an fpl_extra with 0 xPts)
+const initSq = [1, 2, 7, 8, 9, 10, 11, 19, 20, 21, 22, 23, 31, 35, 36];
+checkSquad(initSq, null);
+const hold = S.evaluateHoldPlan(pool, initSq, 50, 2, [0, 1, 2, 3, 4], true);
+const plan = S.optimizeTransferPlan(pool, initSq, 50, 2, [0, 1, 2, 3, 4], {
+  locked: [1],
+  forceSell: [35],
+  maxTotalHits: 1,
+  maxPerGw: 2,
+  useBench: true,
+});
+if (!plan) throw new Error('Transfer plan failed');
+if (plan.totalEff <= hold.totalEff) throw new Error('Expected plan to beat hold');
+if (plan.totalHits > 1) throw new Error('Exceeded maxTotalHits');
+for (const wk of plan.weeks) {
+  checkSquad(wk.squad, null);
+  if (wk.bankAfter < 0) throw new Error('Negative bank');
+  if (!wk.squad.includes(1)) throw new Error('Lock violated');
+  if (wk.ftAfter > 5 || wk.ftAfter < 1) throw new Error('Bad FT rollover: ' + wk.ftAfter);
+}
+if (plan.weeks[0].squad.includes(35)) throw new Error('ForceSell violated in GW1');
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits }));
+"""
+    res = subprocess.run(
+        ["node", "-e", node_script, str(out_html)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(res.stdout.strip())
+    assert out["ok"] is True
+    assert out["planEff"] > out["holdEff"]
