@@ -737,7 +737,7 @@ def add_manager_embeddings(
     if verbose:
         print(f"  [manager_emb] Aggregating minute distributions...")
     min_feats = (
-        df.groupby(['match_id', 'team'], dropna=False)
+        df.groupby(['match_id', 'team'], dropna=False)[['minutes']]
           .apply(_team_match_minute_features)
           .apply(pd.Series)
           .reset_index()

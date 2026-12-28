@@ -247,7 +247,7 @@ def train_net(X, seqs, T, loss_fn, cfg, valid_mask, label='', verbose=True):
                 loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 opt.step()
-            tot += float(loss) * len(j)
+            tot += float(loss.detach()) * len(j)
             n += len(j)
         return tot / max(n, 1)
 

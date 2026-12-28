@@ -1,0 +1,18 @@
+# Core modeling & data stack
+numpy>=2.0
+pandas>=2.2
+scipy>=1.14
+scikit-learn>=1.5
+xgboost>=2.1
+lightgbm>=4.0
+torch>=2.4
+optuna>=4.0
+
+# API & web scraping
+requests>=2.31
+selenium>=4.0
+undetected-chromedriver>=3.5
+setuptools
+
+# Testing
+pytest>=8.0

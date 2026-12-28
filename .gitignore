@@ -1,35 +1,39 @@
-# Data files (large CSVs - don't commit these)
+# Data files (large CSVs and local run artifacts - don't commit these)
 data/players/
 data/matches/
 data/predictions/
+data/runs/
 data/experiments.db
+output/
 *.csv
+*.npy
+*.log
 
-# Python cache
+# Session / auth secrets
+.env
+fotmob_cookies.json
+
+# Generated one-off reports
+season_review.html
+
+# Python & test caches
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
 .ipynb_checkpoints/
 
-# Environment
-.env
+# Virtual environments
 venv/
 .venv/
 
-# IDE
+# IDE & agent local folders
 .vscode/
 .idea/
-
-# Claude Code
 .claude/
 
-# OS files
+# OS & temporary files
 .DS_Store
 Thumbs.db
-
-# Jupyter notebook checkpoints
-.ipynb_checkpoints/
-
-# Temporary files
 *.tmp
 *.temp

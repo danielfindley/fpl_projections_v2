@@ -842,6 +842,7 @@ class FPLPipeline:
             df_train['pred_minutes'] = self._generate_oof_minutes(df_train, tuned_params['minutes'], verbose)
         else:
             # Fallback: use actual minutes
+            df_train = df_train.copy()
             df_train['pred_minutes'] = df_train['minutes']
 
         # Stage 2: Tune clean_sheet (no upstream dependencies)
@@ -1718,12 +1719,12 @@ with open(r"{temp_result_path}", 'w') as f:
                 finally:
                     try:
                         os.unlink(temp_result_path)
-                    except:
+                    except OSError:
                         pass
         finally:
             try:
                 os.unlink(temp_data_path)
-            except:
+            except OSError:
                 pass
 
         return tuned_params, cv_scores

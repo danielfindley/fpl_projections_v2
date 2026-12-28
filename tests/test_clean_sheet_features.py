@@ -783,9 +783,9 @@ def test_neural_inputs_populate_manager_embeddings_and_matchup_priors(tmp_path):
     raw.attrs['data_dir'] = str(tmp_path)
     df = compute_rolling_features(raw, verbose=False)
     rng = np.random.default_rng(4)
-    for k in range(10):
-        df[f'manager_raw_{k}'] = rng.normal(size=len(df))
-    df['manager_prior_games'] = 20
+    extra = {f'manager_raw_{k}': rng.normal(size=len(df)) for k in range(10)}
+    extra['manager_prior_games'] = 20
+    df = pd.concat([df, pd.DataFrame(extra, index=df.index)], axis=1)
     teams = CleanSheetModel().prepare_team_features(df)
     data = Data(df, teams)
     inp = Inputs(data, PLAYER_STATIC, {'app': 5, 'cal': 5, 'team': 5, 'matchup': True})

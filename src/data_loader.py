@@ -309,7 +309,7 @@ def get_fpl_positions() -> dict:
             for key, values in position_sets.items()
             if len(values) == 1
         }
-    except:
+    except Exception:
         return {}
 
 
@@ -348,7 +348,7 @@ def map_fpl_position(position_code, player_name: str = None,
     try:
         code = int(position_code)
         return {0: 'GK', 1: 'DEF', 2: 'MID', 3: 'FWD'}.get(code, 'MID')
-    except:
+    except (TypeError, ValueError):
         return 'MID'
 
 

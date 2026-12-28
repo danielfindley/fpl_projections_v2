@@ -108,6 +108,9 @@ class DefconModel(BaseModel):
         # for the starters who earn defcon points (they out-hit it at the top).
         df = df[df['minutes'] >= 60]
         y = df[self.TARGET].fillna(0).values
+        if len(y) <= 1:
+            self.dispersion_r = None
+            return
         mu = np.maximum(self.predict(df.assign(pred_minutes=df['minutes'])), 0.01)
 
         pearson_chi2 = np.sum((y - mu) ** 2 / mu) / (len(y) - 1)

@@ -462,6 +462,7 @@ class BaselineBPSModel(ManagerFeatureMixin):
             'season', pd.Series('', index=df.index)).astype(str).eq('2026/2027')
         actual_target = actual_target.where(current_rules)
         actual_mask = actual_target.notna()
+        df = df.copy()
         df['baseline_bps'] = actual_target.where(actual_mask, proxy_target)
         self._has_bps_data = bool(actual_mask.any())
         self._actual_bps_rows = int(actual_mask.sum())
