@@ -579,12 +579,13 @@ OPTIMIZER_HTML = r'''
           </div>
         </div>
 
-        <div class="ctl-group" id="maxTransfersGroup">
-          <span class="ctl-label">Total Transfers</span>
-          <div class="stepper" id="maxTransfersStepper">
-            <button type="button" id="mtMinus" aria-label="Decrease max transfers">−</button>
-            <span class="val" id="mtVal">Any</span>
-            <button type="button" id="mtPlus" aria-label="Increase max transfers">+</button>
+        <div class="ctl-group" id="rollBiasGroup">
+          <span class="ctl-label" title="Higher bias values banked Free Transfers against injuries, suspensions, and surprises">Roll Bias</span>
+          <div class="seg" id="rollBiasSeg" role="group" aria-label="Roll transfer bias">
+            <button type="button" data-rb="0" class="on" title="Pure max xPts — spend FTs freely">Off</button>
+            <button type="button" data-rb="0.35" title="Light FT protection — skip marginal churn">Low</button>
+            <button type="button" data-rb="0.65" title="Balanced — bank FTs against surprises">Med</button>
+            <button type="button" data-rb="1" title="Patient — roll aggressively toward 4–5 FTs">High</button>
           </div>
         </div>
 
@@ -736,6 +737,7 @@ OPTIMIZER_HTML = r'''
 OPTIMIZER_SOLVER_JS = r'''
 const FORMATIONS = [[3,4,3],[3,5,2],[4,3,3],[4,4,2],[4,5,1],[5,3,2],[5,4,1]];
 const AUTOSUB_W = { vice: 0.0322, gk2: 0.0194, b1: 0.2603, b2: 0.0751, b3: 0.0165 };
+const FT_BUFFER_CURVE = [0, 0, 1.0, 1.75, 2.30, 2.70];
 const POS_QUOTA = { GK: 2, DEF: 5, MID: 5, FWD: 3 };
 const POS_ORDER = ['GK', 'DEF', 'MID', 'FWD'];
 
@@ -1172,6 +1174,7 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
     mode: (totalTransfers > 0 || totalOpen > 0) ? 'transfers' : 'hold',
     squad: curSq,
     bankEnd: curBank,
+    ftEnd: curFt,
     totalEff: weeks.reduce((s, w) => s + w.netEff, 0),
     totalXiCap: weeks.reduce((s, w) => s + w.netXiCap, 0),
     totalTransfers,
@@ -1506,6 +1509,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
   const useBench = opts.useBench !== false;
   const maxTotalHits = Number(opts.maxTotalHits ?? 3);
   const maxTotalTransfers = opts.maxTotalTransfers == null ? null : Number(opts.maxTotalTransfers);
+  const rollBias = Math.max(0, Math.min(1, Number(opts.rollBias ?? 0)));
   const maxPerGw = Number(opts.maxPerGw ?? 3);
   const hitCost = Number(opts.hitCost ?? 4);
   const beamWidth = Number(opts.beamWidth ?? 16);
@@ -1514,6 +1518,20 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
 
   const cands = buildCandidatesByPos(pool, gwIndices, lockedSet, excludedSet);
   const H = gwIndices.length;
+  // Concave option value for rolling FTs into future weeks + exiting the horizon with banked FTs
+  const stepFlexW = rollBias * 0.45;
+  const termFlexW = rollBias * 3.2;
+
+  function futureFlexEst(ftNext, step) {
+    if (rollBias <= 0) return 0;
+    let f = ftNext, s = 0;
+    for (let k = step + 1; k < H; k++) {
+      const fAfter = Math.min(5, f + 1);
+      s += (k < H - 1 ? stepFlexW : termFlexW) * FT_BUFFER_CURVE[fAfter];
+      f = fAfter;
+    }
+    return s;
+  }
 
   function toIdxArr(sqIds) {
     const arr = new Int16Array(15);
@@ -1555,10 +1573,11 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     transfersUsed: 0,
     accNetEff: 0,
     accNetXiCap: 0,
+    accFlex: 0,
     soldEver: new Set(),
     churnPen: 0,
     history: [],
-    priority: lookaheadFast(initIdx, 0),
+    priority: lookaheadFast(initIdx, 0) + futureFlexEst(initFt, -1),
   }];
 
   const workIdx = new Int16Array(15);
@@ -1581,6 +1600,8 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
       const stepEff = evalWeekFast(newIdx, gi, fast, useBench);
       const accEff = state.accNetEff + stepEff - hitPen;
       const futureRem = step + 1 < H ? lookaheadFast(newIdx, step + 1) : 0;
+      const addFlex = rollBias > 0 ? ((step < H - 1 ? stepFlexW : termFlexW) * FT_BUFFER_CURVE[ftNext]) : 0;
+      const accFlex = state.accFlex + addFlex;
 
       let forcePen = 0;
       if (step === 0 && forceSellSet.size > 0) {
@@ -1591,7 +1612,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
         if (state.soldEver.has(moves[m].inId)) addChurn += 0.8;
       }
       const totalChurn = state.churnPen + addChurn;
-      const priority = accEff + futureRem - forcePen - totalChurn;
+      const priority = accEff + futureRem + accFlex + futureFlexEst(ftNext, step) - forcePen - totalChurn;
       const totalUsed = state.transfersUsed + k;
       const key = maxTotalTransfers != null
         ? `${canonicalKey(newSq)}|${ftNext}|${state.hitsUsed + hits}|${totalUsed}`
@@ -1611,6 +1632,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           transfersUsed: totalUsed,
           accNetEff: state.accNetEff + ev.eff - hitPen,
           accNetXiCap: accXi,
+          accFlex,
           soldEver: nextSold,
           churnPen: totalChurn,
           priority,
@@ -1845,6 +1867,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     mode: 'transfers',
     squad: best.squad,
     bankEnd: best.bank,
+    ftEnd: best.ft,
     totalEff: best.accNetEff,
     totalXiCap: best.accNetXiCap,
     totalTransfers: best.transfersUsed,
@@ -1867,14 +1890,14 @@ OPTIMIZER_UI_JS = r'''
   const GK_KIT = '#c6f432';
   const { pool, gws: GW_LIST } = buildPlayerPool(report);
 
-  const MT_STEPS = [null, 1, 2, 3, 4, 5, 6, 7, 8];
+  const ROLL_LABELS = { 0: 'Off', 0.35: 'Low', 0.65: 'Med', 1: 'High' };
 
   const state = {
     tab: 'forecast',
     horizon: Math.min(5, GW_LIST.length),
     mode: 'transfers',         // 'transfers' | 'wildcard'
     useBench: true,
-    mtIdx: 0,
+    rollBias: 0,               // 0 | 0.35 | 0.65 | 1
     maxHits: 3,
     ft: 1,
     drawerOpen: false,
@@ -1902,7 +1925,6 @@ OPTIMIZER_UI_JS = r'''
     dragPayload: null,
   };
 
-  function maxTotalTransfers() { return MT_STEPS[state.mtIdx]; }
   function activeGwIndices() { return Array.from({ length: state.horizon }, (_, i) => i); }
 
   function setTab(tab) {
@@ -1934,16 +1956,11 @@ OPTIMIZER_UI_JS = r'''
       ? `Build ${h}-GW Wildcard`
       : `Optimize ${h} Week${h === 1 ? '' : 's'}`;
 
-    document.getElementById('maxTransfersGroup').hidden = isWc;
+    document.getElementById('rollBiasGroup').hidden = isWc;
     document.getElementById('ftGroup').hidden = isWc;
     document.getElementById('hitsGroup').hidden = isWc;
     document.getElementById('bankGroup').hidden = isWc;
     document.getElementById('budgetGroup').hidden = !isWc;
-
-    const mt = maxTotalTransfers();
-    document.getElementById('mtVal').textContent = mt == null ? 'Any' : String(mt);
-    document.getElementById('mtMinus').disabled = state.mtIdx <= 0;
-    document.getElementById('mtPlus').disabled = state.mtIdx >= MT_STEPS.length - 1;
 
     document.getElementById('ftVal').textContent = `${state.ft} FT`;
     document.getElementById('ftMinus').disabled = state.ft <= 0;
@@ -2257,13 +2274,12 @@ OPTIMIZER_UI_JS = r'''
           return;
         }
 
-        const mt = maxTotalTransfers();
         const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench);
         const best = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
           locked: state.locked,
           forceSell: state.forceSell,
           maxTotalHits: state.maxHits,
-          maxTotalTransfers: mt,
+          rollBias: state.rollBias,
           maxPerGw: 3,
           useBench: state.useBench,
         });
@@ -2275,7 +2291,7 @@ OPTIMIZER_UI_JS = r'''
             locked: state.locked,
             forceSell: state.forceSell,
             maxTotalHits: 0,
-            maxTotalTransfers: mt,
+            rollBias: state.rollBias,
             maxPerGw: 3,
             useBench: state.useBench,
           });
@@ -2286,8 +2302,9 @@ OPTIMIZER_UI_JS = r'''
         state.selectedStep = 0;
         const ms = Math.round(performance.now() - t0);
         const gain = custom.totalEff - hold.totalEff;
+        const rbTag = state.rollBias > 0 ? ` (Roll Bias: ${ROLL_LABELS[state.rollBias] || state.rollBias})` : '';
         setStatus(
-          `Optimized ${state.horizon}-GW plan in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'} (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
+          `Optimized ${state.horizon}-GW plan${rbTag} in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'}, <b>${custom.ftEnd} FT</b> left (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
           'ok'
         );
         renderWorkspace();
@@ -2336,10 +2353,11 @@ OPTIMIZER_UI_JS = r'''
       kpiStrip.hidden = false;
       const gainCls = diff > 0.05 ? 'gain' : (diff < -0.05 ? 'loss' : '');
       const openTxt = plan.totalOpen ? ` · ${plan.totalOpen} open slot${plan.totalOpen === 1 ? '' : 's'}` : '';
+      const endFt = plan.ftEnd ?? plan.weeks[plan.weeks.length - 1]?.ftAfter ?? 1;
       kpiStrip.innerHTML = [
         `<div class="opt-kpi gold"><span>${plan.mode === 'wildcard' ? 'Wildcard Total' : 'Total Plan Points'}</span><strong>${plan.totalEff.toFixed(1)}</strong><small>${state.plans.hold ? `vs ${hold.totalEff.toFixed(1)} without transfers · ${gwSpan}` : `£${(plan.cost / 10).toFixed(1)}m spent · ${gwSpan}`}</small></div>`,
         `<div class="opt-kpi ${gainCls}"><span>Gain From Transfers</span><strong>${state.plans.hold ? ((diff >= 0 ? '+' : '') + diff.toFixed(1) + ' pts') : '—'}</strong><small>${state.plans.hold ? `${(diff / h >= 0 ? '+' : '') + (diff / h).toFixed(2)} pts / GW${plan.totalHits ? ` (incl. −${plan.totalHits * 4} hits)` : ''}` : 'Load your squad to compare'}</small></div>`,
-        `<div class="opt-kpi"><span>Transfers &amp; End Bank</span><strong>${plan.mode === 'wildcard' ? '15-Man' : `${plan.totalTransfers} move${plan.totalTransfers === 1 ? '' : 's'}`}</strong><small>${plan.mode === 'wildcard' ? `£${(plan.bankEnd / 10).toFixed(1)}m left` : `${plan.totalHits} hit${plan.totalHits === 1 ? '' : 's'} · £${(plan.bankEnd / 10).toFixed(1)}m ITB${openTxt}`}</small></div>`,
+        `<div class="opt-kpi"><span>Transfers &amp; End FTs</span><strong>${plan.mode === 'wildcard' ? '15-Man' : `${plan.totalTransfers} move${plan.totalTransfers === 1 ? '' : 's'}`}</strong><small>${plan.mode === 'wildcard' ? `£${(plan.bankEnd / 10).toFixed(1)}m left` : `${plan.totalHits} hit${plan.totalHits === 1 ? '' : 's'} · ${endFt} FT${endFt === 1 ? '' : 's'} &amp; £${(plan.bankEnd / 10).toFixed(1)}m left${openTxt}`}</small></div>`,
       ].join('');
     }
 
@@ -3025,8 +3043,13 @@ OPTIMIZER_UI_JS = r'''
   });
 
   document.getElementById('btnOptions').addEventListener('click', () => { state.drawerOpen = !state.drawerOpen; updateControls(); });
-  document.getElementById('mtMinus').addEventListener('click', () => { if (state.mtIdx > 0) { state.mtIdx--; updateControls(); } });
-  document.getElementById('mtPlus').addEventListener('click', () => { if (state.mtIdx < MT_STEPS.length - 1) { state.mtIdx++; updateControls(); } });
+  document.getElementById('rollBiasSeg').addEventListener('click', e => {
+    const b = e.target.closest('button[data-rb]');
+    if (!b) return;
+    state.rollBias = Number(b.dataset.rb);
+    syncSeg('rollBiasSeg', 'rb', b.dataset.rb);
+    if (state.plans.best && state.mode === 'transfers') runOptimize();
+  });
   document.getElementById('ftMinus').addEventListener('click', () => { if (state.ft > 0) { state.ft--; updateControls(); if (state.baseSquad) rebuildLedgerPlans(true); } });
   document.getElementById('ftPlus').addEventListener('click', () => { if (state.ft < 5) { state.ft++; updateControls(); if (state.baseSquad) rebuildLedgerPlans(true); } });
 

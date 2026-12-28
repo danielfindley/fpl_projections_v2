@@ -122,7 +122,7 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="btnOptimize"' in text
     assert 'id="btnApplyPlan"' not in text
     assert 'id="btnCancelAll"' in text
-    assert 'id="maxTransfersStepper"' in text
+    assert 'id="rollBiasSeg"' in text
     assert 'id="inspectorTabs"' in text
     assert 'id="itabTop"' in text
     assert 'id="topSortPriceBtn"' in text
@@ -278,7 +278,14 @@ if (fullBatch.totalTransfers !== 2 || fullBatch.weeks[0].bankAfter !== 0) {
 // Partial squad with 0 GKs and 2 DEFs must still evaluate cleanly without throwing
 const partialEv = S.evalWeek([7, 8, 19, 20, 21, 22, 23, 31, 35, 36], 0, pool, true);
 if (!partialEv || !Number.isFinite(partialEv.eff)) throw new Error('Partial evalWeek failed');
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff }));
+
+// 7. Roll Bias incentivizes banking FTs (High rollBias should leave >= FTs and use <= transfers vs Off)
+const rbOff = S.optimizeTransferPlan(pool, initSq, 50, 2, gwi5, { rollBias: 0, maxTotalHits: 0, useBench: true });
+const rbHigh = S.optimizeTransferPlan(pool, initSq, 50, 2, gwi5, { rollBias: 1.0, maxTotalHits: 0, useBench: true });
+if (rbHigh.ftEnd < rbOff.ftEnd || rbHigh.totalTransfers > rbOff.totalTransfers) {
+  throw new Error('Roll Bias failed to protect FTs: ' + JSON.stringify({ off: { t: rbOff.totalTransfers, f: rbOff.ftEnd }, high: { t: rbHigh.totalTransfers, f: rbHigh.ftEnd } }));
+}
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],
