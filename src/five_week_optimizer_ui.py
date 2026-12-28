@@ -158,6 +158,35 @@ OPTIMIZER_CSS = r'''
   background:var(--well);border:1px solid var(--border);
 }
 
+/* Active Lock & Ban Rules Bar */
+.rules-bar{
+  display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;
+  margin-top:16px;padding-top:14px;border-top:1px solid var(--border);
+}
+.rules-bar .rules-lbl{
+  font:700 10px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.11em;
+  color:var(--ink-3);margin-right:2px;
+}
+.rule-pill{
+  display:inline-flex;align-items:center;gap:6px;padding:4px 6px 4px 10px;
+  border-radius:999px;font:600 12px/1 var(--font-sans);border:1px solid transparent;
+}
+.rule-pill.lock{background:var(--sky-soft);border-color:rgba(2,132,199,.32);color:var(--sky)}
+.rule-pill.ban{background:var(--rose-soft);border-color:rgba(190,18,60,.3);color:var(--rose)}
+.rule-pill b{font-weight:700}
+.rule-scope{
+  border:0;background:rgba(255,255,255,.55);color:inherit;border-radius:999px;
+  padding:3px 6px;font:700 10.5px/1 var(--font-mono);cursor:pointer;outline:0;
+}
+[data-theme="dark"] .rule-scope{background:rgba(0,0,0,.28)}
+.rule-scope option{background:var(--surface);color:var(--ink)}
+.rule-x{
+  border:0;background:transparent;color:inherit;width:19px;height:19px;border-radius:999px;
+  font:700 13px/1 var(--font-sans);cursor:pointer;display:grid;place-items:center;opacity:.75;
+}
+.rule-x:hover{opacity:1;background:rgba(0,0,0,.1)}
+.rules-actions{margin-left:auto;display:inline-flex;align-items:center;gap:8px}
+
 /* === Calm Summary Strip & 3-Card Hero Strip === */
 .hold-strip{
   display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px 24px;
@@ -239,6 +268,13 @@ OPTIMIZER_CSS = r'''
 }
 .gw-move-x:hover{background:var(--rose-soft);color:var(--rose)}
 .gw-roll{font-size:12px;color:var(--ink-3);margin-top:4px}
+.gw-rules{display:flex;flex-wrap:wrap;gap:4px;margin-top:7px}
+.gw-rule-tag{
+  display:inline-flex;align-items:center;gap:3px;padding:2px 6px;border-radius:5px;
+  font:700 10px/1.1 var(--font-sans);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.gw-rule-tag.lock{background:var(--sky-soft);color:var(--sky)}
+.gw-rule-tag.ban{background:var(--rose-soft);color:var(--rose)}
 
 /* === Studio Workspace: Pitch (Left) + All-Players / Squad Inspector (Right) === */
 .pitch-layout{display:grid;grid-template-columns:minmax(0,1.10fr) minmax(0,1.02fr);gap:24px;align-items:start}
@@ -277,9 +313,15 @@ OPTIMIZER_CSS = r'''
 .fh-p[draggable="true"]{cursor:grab}
 .fh-p[draggable="true"]:active{cursor:grabbing}
 .fh-p:hover{background:rgba(255,255,255,.14);transform:translateY(-2px)}
-.fh-p.locked{box-shadow:inset 0 0 0 2px #60a5fa;background:rgba(96,165,250,.22)}
-.fh-p.forced-sell{box-shadow:inset 0 0 0 2px #fb7185;background:rgba(251,113,133,.24)}
+.fh-p.locked{box-shadow:inset 0 0 0 2px #38bdf8;background:rgba(56,189,248,.22)}
+.fh-p.banned{box-shadow:inset 0 0 0 2px #fb7185;background:rgba(251,113,133,.24)}
 .fh-p.new-in{box-shadow:inset 0 0 0 2px #86efac;background:rgba(134,239,172,.22)}
+.fh-rule-badge{
+  position:absolute;left:-5px;bottom:-3px;width:18px;height:18px;border-radius:999px;
+  display:grid;place-items:center;box-shadow:0 2px 6px rgba(0,0,0,.35);
+}
+.fh-rule-badge.lock{background:#0284c7;color:#fff}
+.fh-rule-badge.ban{background:#e11d48;color:#fff}
 
 /* Empty Removed Slot Card (+ Add <POS>) */
 .fh-p.empty-slot{
@@ -457,6 +499,11 @@ OPTIMIZER_CSS = r'''
 .squad-tbl tbody tr.is-owned td{background:var(--accent-soft)}
 .squad-tbl tbody tr.is-owned td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
 .squad-tbl tbody tr.is-owned:hover td{background:rgba(15,110,67,.15)}
+.squad-tbl tbody tr.is-locked td{background:var(--sky-soft)}
+.squad-tbl tbody tr.is-locked td:first-child{box-shadow:inset 3px 0 0 var(--sky)}
+.squad-tbl tbody tr.is-banned td{background:var(--rose-soft)}
+.squad-tbl tbody tr.is-banned td:first-child{box-shadow:inset 3px 0 0 var(--rose)}
+.squad-tbl tbody tr.is-banned .p-name-main{text-decoration:line-through;opacity:.72}
 .squad-tbl tbody tr[draggable="true"]{cursor:grab}
 .squad-tbl tbody tr[draggable="true"]:active{cursor:grabbing}
 .squad-tbl tbody tr.drop-valid td{background:var(--accent-soft)}
@@ -479,19 +526,22 @@ OPTIMIZER_CSS = r'''
 .pos-tag.MID{background:var(--pos-mid-bg);color:var(--pos-mid-ink)}
 .pos-tag.FWD{background:var(--pos-fwd-bg);color:var(--pos-fwd-ink)}
 
-.act-btns{display:inline-flex;gap:4px;align-items:center;opacity:.6;transition:opacity .14s}
+.act-btns{display:inline-flex;gap:4px;align-items:center;justify-content:flex-end;opacity:.78;transition:opacity .14s}
 .squad-tbl tbody tr:hover .act-btns,.act-btns.has-active{opacity:1}
 .act-btn{
   border:1px solid var(--border-strong);background:var(--surface);color:var(--ink-2);
   border-radius:6px;padding:4px 7px;font:700 10.5px/1 var(--font-sans);cursor:pointer;
-  transition:all .12s ease;
+  transition:all .12s ease;display:inline-flex;align-items:center;justify-content:center;
 }
+.act-btn.icon-btn{width:25px;height:25px;padding:0}
 .act-btn:hover{color:var(--ink);border-color:var(--accent-line);background:var(--surface-hover)}
 .act-btn.lock-on{background:var(--sky-soft);border-color:var(--sky);color:var(--sky)}
-.act-btn.sell-on{background:var(--rose-soft);border-color:var(--rose);color:var(--rose)}
+.act-btn.lock-other{border-color:rgba(2,132,199,.45);color:var(--sky);opacity:.85}
+.act-btn.ban-on,.act-btn.sell-on{background:var(--rose-soft);border-color:var(--rose);color:var(--rose)}
+.act-btn.ban-other{border-color:rgba(190,18,60,.4);color:var(--rose);opacity:.85}
 .act-btn.apply-btn{
   background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);
-  padding:5px 10px;font-size:11px;
+  padding:5px 9px;font-size:11px;
 }
 .act-btn.apply-btn:hover{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .act-btn.apply-btn:disabled{opacity:.38;cursor:not-allowed;background:var(--well);border-color:var(--border);color:var(--ink-3)}
@@ -643,9 +693,11 @@ OPTIMIZER_HTML = r'''
         </div>
 
         <div class="ctl-group" style="flex-direction:row;gap:8px;align-items:center;margin-left:auto">
-          <button class="btn btn-sm" id="btnResetConstraints" type="button" hidden>Clear Locks</button>
+          <button class="btn btn-sm" id="btnResetConstraints" type="button" hidden>Clear Locks &amp; Bans</button>
         </div>
       </div>
+
+      <div class="rules-bar" id="constraintsBar" hidden></div>
     </div>
 
     <div id="optEmpty" class="opt-empty">
@@ -1266,7 +1318,9 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
       return true;
     };
 
-    for (const id of lockedSet) tryAdd(pool.get(id));
+    for (const id of lockedSet) {
+      if (!tryAdd(pool.get(id))) return null;
+    }
     if (seedPlayerId != null) tryAdd(pool.get(seedPlayerId));
 
     for (const pos of POS_ORDER) {
@@ -1503,21 +1557,66 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
 }
 
 function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices, opts = {}) {
-  const lockedSet = new Set(opts.locked || []);
-  const forceSellSet = new Set(opts.forceSell || []);
-  const excludedSet = new Set(opts.excluded || []);
+  const H = gwIndices.length;
+  const lockByStep = Array.from({ length: H }, (_, s) => new Set(opts.lockByStep && opts.lockByStep[s] ? opts.lockByStep[s] : []));
+  const banByStep = Array.from({ length: H }, (_, s) => new Set(opts.banByStep && opts.banByStep[s] ? opts.banByStep[s] : []));
+  // Backward-compatible flat options: locked (all steps), forceSell (step 0), excluded (all steps)
+  if (opts.locked) {
+    for (const id of opts.locked) {
+      for (let s = 0; s < H; s++) lockByStep[s].add(id);
+    }
+  }
+  if (opts.forceSell) {
+    for (const id of opts.forceSell) if (H > 0) banByStep[0].add(id);
+  }
+  if (opts.excluded) {
+    for (const id of opts.excluded) {
+      for (let s = 0; s < H; s++) banByStep[s].add(id);
+    }
+  }
+  // If same player appears in both lock and ban for the same step, lock takes precedence
+  for (let s = 0; s < H; s++) {
+    for (const id of lockByStep[s]) banByStep[s].delete(id);
+  }
+
+  const allLockedIds = new Set();
+  const anyBanIds = new Set();
+  let hasAnyConstraints = false;
+  for (let s = 0; s < H; s++) {
+    if (lockByStep[s].size > 0 || banByStep[s].size > 0) hasAnyConstraints = true;
+    for (const id of lockByStep[s]) allLockedIds.add(id);
+    for (const id of banByStep[s]) anyBanIds.add(id);
+  }
+  // Only drop a player globally from candidate pool if banned in EVERY step
+  const alwaysBannedIds = new Set();
+  for (const id of anyBanIds) {
+    if (H > 0 && banByStep.every(st => st.has(id))) alwaysBannedIds.add(id);
+  }
+  const hasFutureConstraints = Array.from({ length: H }, (_, s) => {
+    for (let f = s + 1; f < H; f++) {
+      if (lockByStep[f].size > 0 || banByStep[f].size > 0) return true;
+    }
+    return false;
+  });
+  const hasFutureLocks = Array.from({ length: H }, (_, s) => {
+    for (let f = s + 1; f < H; f++) {
+      if (lockByStep[f].size > 0) return true;
+    }
+    return false;
+  });
+
   const useBench = opts.useBench !== false;
   const maxTotalHits = Number(opts.maxTotalHits ?? 3);
   const maxTotalTransfers = opts.maxTotalTransfers == null ? null : Number(opts.maxTotalTransfers);
   const rollBias = Math.max(0, Math.min(1, Number(opts.rollBias ?? 0)));
   const maxPerGw = Number(opts.maxPerGw ?? 3);
   const hitCost = Number(opts.hitCost ?? 4);
-  const beamWidth = Number(opts.beamWidth ?? 16);
+  const beamWidth = Math.max(Number(opts.beamWidth ?? 16), hasAnyConstraints ? 24 : 16);
   const fast = pool._fast;
   const nSlots = fast.posByIdx.length;
+  const VIOL_PEN = 200;
 
-  const cands = buildCandidatesByPos(pool, gwIndices, lockedSet, excludedSet);
-  const H = gwIndices.length;
+  const cands = buildCandidatesByPos(pool, gwIndices, allLockedIds, alwaysBannedIds);
   // Concave option value for rolling FTs into future weeks + exiting the horizon with banked FTs
   const stepFlexW = rollBias * 0.45;
   const termFlexW = rollBias * 3.2;
@@ -1545,19 +1644,125 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     return s;
   }
 
+  // Admissible feasibility check: penalize states that physically cannot satisfy upcoming locks/bans
+  function futureInfeasibilityPen(sq, bank, ftNext, hitsUsedNext, totalUsed, step) {
+    if (!hasFutureConstraints[step]) return 0;
+    const sqSet = new Set(sq);
+    let pen = 0;
+    for (let f = step + 1; f < H; f++) {
+      const fLocks = lockByStep[f];
+      const fBans = banByStep[f];
+      if (fLocks.size === 0 && fBans.size === 0) continue;
+      const missingLocks = [];
+      for (const id of fLocks) if (!sqSet.has(id)) missingLocks.push(pool.get(id));
+      let presentBans = 0;
+      for (const id of fBans) if (sqSet.has(id)) presentBans++;
+      if (missingLocks.length === 0 && presentBans === 0) continue;
+
+      // Optimistic funding-move lower bound for missing locks at step f
+      let extraFundMoves = 0;
+      let clubExcessMoves = 0;
+      if (missingLocks.length > 0) {
+        const usedAsOut = new Set();
+        let cashNeed = 0;
+        const missByPos = { GK: [], DEF: [], MID: [], FWD: [] };
+        const missByClub = new Map();
+        for (const mp of missingLocks) {
+          if (!mp) continue;
+          missByPos[mp.position].push(mp);
+          missByClub.set(mp.club_id, (missByClub.get(mp.club_id) || 0) + 1);
+        }
+        for (const pos of POS_ORDER) {
+          const needArr = missByPos[pos];
+          if (!needArr.length) continue;
+          const availOut = sq
+            .map(id => pool.get(id))
+            .filter(p => p && p.position === pos && !fLocks.has(p.fpl_id))
+            .sort((a, b) => b.price_t - a.price_t);
+          for (let i = 0; i < needArr.length; i++) {
+            cashNeed += needArr[i].price_t;
+            if (availOut[i]) {
+              cashNeed -= availOut[i].price_t;
+              usedAsOut.add(availOut[i].fpl_id);
+            }
+          }
+        }
+        let cashGap = cashNeed - bank;
+        if (cashGap > 0) {
+          const freeables = [];
+          for (const id of sq) {
+            if (fLocks.has(id) || usedAsOut.has(id)) continue;
+            const p = pool.get(id);
+            if (!p) continue;
+            const fr = p.price_t - (fast.minPriceByPos[p.position] || 38);
+            if (fr > 0) freeables.push(fr);
+          }
+          freeables.sort((a, b) => b - a);
+          for (let i = 0; i < freeables.length && cashGap > 0; i++) {
+            cashGap -= freeables[i];
+            extraFundMoves++;
+          }
+          if (cashGap > 0) pen += VIOL_PEN;
+        }
+        // Club cap lower bound
+        for (const [cid, addCnt] of missByClub.entries()) {
+          let ownedInClub = 0;
+          let samePosOwned = 0;
+          for (const id of sq) {
+            const p = pool.get(id);
+            if (p && p.club_id === cid) {
+              ownedInClub++;
+              if (!fLocks.has(id) && missByPos[p.position].length > 0) samePosOwned++;
+            }
+          }
+          const excess = (ownedInClub + addCnt - Math.min(addCnt, samePosOwned)) - 3;
+          if (excess > 0) clubExcessMoves += excess;
+        }
+      }
+
+      const minMoves = Math.max(missingLocks.length + Math.max(extraFundMoves, clubExcessMoves), presentBans);
+      const stepsLeft = f - step;
+      const capPerGw = maxPerGw * stepsLeft;
+      const capHits = (ftNext + Math.max(0, stepsLeft - 1)) + Math.max(0, maxTotalHits - hitsUsedNext);
+      const capTot = maxTotalTransfers == null ? 99 : Math.max(0, maxTotalTransfers - totalUsed);
+      const maxPoss = Math.min(capPerGw, capHits, capTot);
+      if (minMoves > maxPoss) {
+        pen += VIOL_PEN * (minMoves - maxPoss);
+      }
+    }
+    return pen;
+  }
+
   function stepCands(fromStep) {
     const remGws = gwIndices.slice(fromStep);
+    const stepBans = banByStep[fromStep];
+    const stepLocks = lockByStep[fromStep];
+    const futureLocks = new Set();
+    for (let s = fromStep; s < H; s++) {
+      for (const id of lockByStep[s]) if (!stepBans.has(id)) futureLocks.add(id);
+    }
     const out = {};
     for (const pos of POS_ORDER) {
-      const scored = cands[pos].map(p => {
+      const scored = [];
+      for (const p of cands[pos]) {
+        if (stepBans.has(p.fpl_id)) continue;
         let s = 0;
         for (const gi of remGws) s += p.xpts[gi] || 0;
-        return { p, s };
-      });
+        scored.push({ p, s });
+      }
       const top = [...scored].sort((a, b) => b.s - a.s).slice(0, pos === 'GK' ? 6 : 11);
       const cheap = [...scored].sort((a, b) => (a.p.price_t - b.p.price_t) || (b.s - a.s)).slice(0, pos === 'GK' ? 2 : 3);
+      // Put locked players FIRST so twoMoves & threeMoves NEVER miss them
       const m = new Map();
-      for (const x of [...top, ...cheap]) m.set(x.p.fpl_id, x.p);
+      for (const id of stepLocks) {
+        const lp = pool.get(id);
+        if (lp && lp.position === pos && !stepBans.has(id)) m.set(id, lp);
+      }
+      for (const id of futureLocks) {
+        const lp = pool.get(id);
+        if (lp && lp.position === pos && !m.has(id)) m.set(id, lp);
+      }
+      for (const x of [...top, ...cheap]) if (!m.has(x.p.fpl_id)) m.set(x.p.fpl_id, x.p);
       out[pos] = [...m.values()];
     }
     return out;
@@ -1574,6 +1779,8 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     accNetEff: 0,
     accNetXiCap: 0,
     accFlex: 0,
+    accViol: 0,
+    infeasPen: 0,
     soldEver: new Set(),
     churnPen: 0,
     history: [],
@@ -1586,7 +1793,8 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
 
   for (let step = 0; step < H; step++) {
     const gi = gwIndices[step];
-    const remGws = gwIndices.slice(step);
+    const stepLocks = lockByStep[step];
+    const stepBans = banByStep[step];
     const sc = stepCands(step);
     const nextMap = new Map();
 
@@ -1603,22 +1811,33 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
       const addFlex = rollBias > 0 ? ((step < H - 1 ? stepFlexW : termFlexW) * FT_BUFFER_CURVE[ftNext]) : 0;
       const accFlex = state.accFlex + addFlex;
 
-      let forcePen = 0;
-      if (step === 0 && forceSellSet.size > 0) {
-        for (let q = 0; q < 15; q++) if (forceSellSet.has(newSq[q])) forcePen += 50;
+      let stepViol = 0;
+      if (stepLocks.size > 0 || stepBans.size > 0) {
+        const sqSet = new Set(newSq);
+        for (const id of stepLocks) if (!sqSet.has(id)) stepViol++;
+        for (const id of stepBans) if (sqSet.has(id)) stepViol++;
       }
+      const accViol = state.accViol + stepViol;
+      const totalUsed = state.transfersUsed + k;
+      const infeasPen = futureInfeasibilityPen(newSq, newBank, ftNext, state.hitsUsed + hits, totalUsed, step);
+
       let addChurn = 0.01 * k;
       for (let m = 0; m < k; m++) {
         if (state.soldEver.has(moves[m].inId)) addChurn += 0.8;
       }
       const totalChurn = state.churnPen + addChurn;
-      const priority = accEff + futureRem + accFlex + futureFlexEst(ftNext, step) - forcePen - totalChurn;
-      const totalUsed = state.transfersUsed + k;
+      const priority = accEff + futureRem + accFlex + futureFlexEst(ftNext, step) - VIOL_PEN * accViol - infeasPen - totalChurn;
       const key = maxTotalTransfers != null
         ? `${canonicalKey(newSq)}|${ftNext}|${state.hitsUsed + hits}|${totalUsed}`
         : `${canonicalKey(newSq)}|${ftNext}|${state.hitsUsed + hits}`;
       const existing = nextMap.get(key);
-      if (!existing || priority > existing.priority + 1e-6 || (Math.abs(priority - existing.priority) <= 1e-6 && newBank > existing.bank)) {
+      const better = !existing
+        || accViol < existing.accViol
+        || (accViol === existing.accViol && (
+          priority > existing.priority + 1e-6
+          || (Math.abs(priority - existing.priority) <= 1e-6 && newBank > existing.bank)
+        ));
+      if (better) {
         const ev = evalWeek(newSq, gi, pool, useBench);
         const accXi = state.accNetXiCap + ev.xiCap - hitPen;
         const nextSold = k > 0 ? new Set(state.soldEver) : state.soldEver;
@@ -1633,6 +1852,8 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           accNetEff: state.accNetEff + ev.eff - hitPen,
           accNetXiCap: accXi,
           accFlex,
+          accViol,
+          infeasPen,
           soldEver: nextSold,
           churnPen: totalChurn,
           priority,
@@ -1673,30 +1894,38 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
         cc[fast.clubByIdx[idx]]++;
       }
 
+      const missingStepLocks = [];
+      for (const id of stepLocks) {
+        const lp = pool.get(id);
+        if (lp && !inSq[lp.idx]) missingStepLocks.push(id);
+      }
+
       const oneMoves = [];
       if (maxPerGw >= 1 && remBudget >= 1 && st.hitsUsed + Math.max(0, 1 - st.ft) <= maxTotalHits) {
         for (let i = 0; i < 15; i++) {
           const outId = sq[i];
-          if (lockedSet.has(outId)) continue;
+          if (stepLocks.has(outId)) continue;
           const outP = pool.get(outId);
           const outIdx = outP.idx;
           const outClub = outP.club_id;
-          const fBonus = (step === 0 && forceSellSet.has(outId)) ? 50 : 0;
+          const outBanBonus = stepBans.has(outId) ? VIOL_PEN : 0;
           const posList = cands[outP.position];
           for (let u = 0; u < posList.length; u++) {
             const inP = posList[u];
-            if (inSq[inP.idx]) continue;
+            if (inSq[inP.idx] || stepBans.has(inP.fpl_id)) continue;
             const nb = st.bank + outP.price_t - inP.price_t;
             if (nb < 0) continue;
             if (inP.club_id !== outClub && cc[inP.club_id] >= 3) continue;
+            const inLockBonus = stepLocks.has(inP.fpl_id) ? VIOL_PEN : 0;
             workIdx[i] = inP.idx;
-            const la = lookaheadFast(workIdx, step) + fBonus - (st.soldEver.has(inP.fpl_id) ? 0.8 : 0);
+            const la = lookaheadFast(workIdx, step) + outBanBonus + inLockBonus - (st.soldEver.has(inP.fpl_id) ? 0.8 : 0);
             oneMoves.push({ i, outId, inId: inP.fpl_id, inIdx: inP.idx, nb, la });
           }
           workIdx[i] = outIdx;
         }
         oneMoves.sort((a, b) => b.la - a.la);
-        for (let m = 0; m < Math.min(14, oneMoves.length); m++) {
+        const keepOne = Math.min(hasAnyConstraints ? 18 : 14, oneMoves.length);
+        for (let m = 0; m < keepOne; m++) {
           const o = oneMoves[m];
           const nsq = [...sq];
           nsq[o.i] = o.inId;
@@ -1704,13 +1933,24 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           nIdx[o.i] = o.inIdx;
           consider(st, nsq, nIdx, [{ outId: o.outId, inId: o.inId }], o.nb);
         }
+        // When upcoming future locks need cash, also keep top cash-raising 1-moves!
+        if (hasFutureLocks[step] && oneMoves.length > keepOne) {
+          const cashOnes = [...oneMoves].sort((a, b) => (b.nb - a.nb) || (b.la - a.la)).slice(0, 4);
+          for (const o of cashOnes) {
+            const nsq = [...sq];
+            nsq[o.i] = o.inId;
+            const nIdx = new Int16Array(st.sqIdx);
+            nIdx[o.i] = o.inIdx;
+            consider(st, nsq, nIdx, [{ outId: o.outId, inId: o.inId }], o.nb);
+          }
+        }
       }
 
       if (maxPerGw >= 2 && remBudget >= 2 && st.hitsUsed + Math.max(0, 2 - st.ft) <= maxTotalHits) {
         // Cover ALL non-locked squad slots (no blind spots!)
         const outSlots = [];
         for (let i = 0; i < 15; i++) {
-          if (!lockedSet.has(sq[i])) outSlots.push(i);
+          if (!stepLocks.has(sq[i])) outSlots.push(i);
         }
 
         const twoMoves = [];
@@ -1721,14 +1961,14 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           const out1 = pool.get(sq[i]);
           const out1Idx = out1.idx;
           const out1Club = out1.club_id;
-          const fBonus1 = (step === 0 && forceSellSet.has(out1.fpl_id)) ? 50 : 0;
+          const fBonus1 = stepBans.has(out1.fpl_id) ? VIOL_PEN : 0;
           const list1 = sc[out1.position];
           for (let b = a + 1; b < outSlots.length; b++) {
             const j = outSlots[b];
             const out2 = pool.get(sq[j]);
             const out2Idx = out2.idx;
             const out2Club = out2.club_id;
-            const fBonus = fBonus1 + ((step === 0 && forceSellSet.has(out2.fpl_id)) ? 50 : 0);
+            const fBonusOut = fBonus1 + (stepBans.has(out2.fpl_id) ? VIOL_PEN : 0);
             const list2 = sc[out2.position];
             const avail = st.bank + out1.price_t + out2.price_t;
             for (let u = 0; u < list1.length; u++) {
@@ -1738,6 +1978,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
               const c1Base = cc[t1] - (out1Club === t1 ? 1 : 0) - (out2Club === t1 ? 1 : 0) + 1;
               if (c1Base > 3) continue;
               const pen1 = st.soldEver.has(in1.fpl_id) ? 0.8 : 0;
+              const lBonus1 = stepLocks.has(in1.fpl_id) ? VIOL_PEN : 0;
               workIdx[i] = in1.idx;
               for (let v = 0; v < list2.length; v++) {
                 const in2 = list2[v];
@@ -1750,9 +1991,10 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
                 } else {
                   if (cc[t2] - (out1Club === t2 ? 1 : 0) - (out2Club === t2 ? 1 : 0) + 1 > 3) continue;
                 }
+                const lBonus2 = stepLocks.has(in2.fpl_id) ? VIOL_PEN : 0;
                 workIdx[j] = in2.idx;
-                const la = lookaheadFast(workIdx, step) + fBonus - pen1 - (st.soldEver.has(in2.fpl_id) ? 0.8 : 0);
-                twoMoves.push({ i, j, out1Id: out1.fpl_id, in1Id: in1.fpl_id, in1Idx: in1.idx, out2Id: out2.fpl_id, in2Id: in2.fpl_id, in2Idx: in2.idx, nb, la });
+                const la = lookaheadFast(workIdx, step) + fBonusOut + lBonus1 + lBonus2 - pen1 - (st.soldEver.has(in2.fpl_id) ? 0.8 : 0);
+                twoMoves.push({ i, j, out1Id: out1.fpl_id, in1Id: in1.fpl_id, in1Idx: in1.idx, out2Id: out2.fpl_id, in2Id: in2.fpl_id, in2Idx: in2.idx, nb, la, cFix: fBonusOut + lBonus1 + lBonus2 });
               }
               workIdx[j] = out2Idx;
             }
@@ -1781,16 +2023,27 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
             else if (cc[t2] - (p1.out.club_id === t2 ? 1 : 0) - (p2.out.club_id === t2 ? 1 : 0) + 1 > 3) continue;
             workIdx[i] = p1.inP.idx;
             workIdx[j] = p2.inP.idx;
-            const fBonus = (step === 0 ? ((forceSellSet.has(p1.out.fpl_id) ? 50 : 0) + (forceSellSet.has(p2.out.fpl_id) ? 50 : 0)) : 0);
-            const la = lookaheadFast(workIdx, step) + fBonus - (st.soldEver.has(p1.inP.fpl_id) ? 0.8 : 0) - (st.soldEver.has(p2.inP.fpl_id) ? 0.8 : 0);
+            const cFix = (stepBans.has(p1.out.fpl_id) ? VIOL_PEN : 0)
+              + (stepBans.has(p2.out.fpl_id) ? VIOL_PEN : 0)
+              + (stepLocks.has(p1.inP.fpl_id) ? VIOL_PEN : 0)
+              + (stepLocks.has(p2.inP.fpl_id) ? VIOL_PEN : 0);
+            const la = lookaheadFast(workIdx, step) + cFix - (st.soldEver.has(p1.inP.fpl_id) ? 0.8 : 0) - (st.soldEver.has(p2.inP.fpl_id) ? 0.8 : 0);
             workIdx[i] = p1.out.idx;
             workIdx[j] = p2.out.idx;
-            twoMoves.push({ i, j, out1Id: p1.out.fpl_id, in1Id: p1.inP.fpl_id, in1Idx: p1.inP.idx, out2Id: p2.out.fpl_id, in2Id: p2.inP.fpl_id, in2Idx: p2.inP.idx, nb, la });
+            twoMoves.push({ i, j, out1Id: p1.out.fpl_id, in1Id: p1.inP.fpl_id, in1Idx: p1.inP.idx, out2Id: p2.out.fpl_id, in2Id: p2.inP.fpl_id, in2Idx: p2.inP.idx, nb, la, cFix });
           }
         }
         twoMoves.sort((a, b) => b.la - a.la);
         const topTwo = [];
-        for (let m = 0; m < Math.min(14, twoMoves.length); m++) {
+        const topTwoKeys = new Set();
+        const pushTopTwo = (t, nsq, nIdx, moves) => {
+          const tk = `${t.i}:${t.in1Id}|${t.j}:${t.in2Id}`;
+          if (topTwoKeys.has(tk)) return;
+          topTwoKeys.add(tk);
+          topTwo.push({ nsq, nIdx, moves, nb: t.nb, cFix: t.cFix || 0 });
+        };
+        const keepTwo = Math.min(hasAnyConstraints ? 18 : 14, twoMoves.length);
+        for (let m = 0; m < keepTwo; m++) {
           const t = twoMoves[m];
           const nsq = [...sq];
           nsq[t.i] = t.in1Id;
@@ -1800,7 +2053,22 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           nIdx[t.j] = t.in2Idx;
           const moves = [{ outId: t.out1Id, inId: t.in1Id }, { outId: t.out2Id, inId: t.in2Id }];
           consider(st, nsq, nIdx, moves, t.nb);
-          if (m < 5) topTwo.push({ nsq, nIdx, moves, nb: t.nb });
+          if (m < 5) pushTopTwo(t, nsq, nIdx, moves);
+        }
+        // If step still has unaffordable missing locks (need 2 downgrades + 1 lock in 3 moves), seed cash-rich pairs too
+        if ((missingStepLocks.length > 0 || hasFutureLocks[step]) && twoMoves.length > 5) {
+          const cashTwos = [...twoMoves].sort((a, b) => (b.cFix - a.cFix) || (b.nb - a.nb) || (b.la - a.la)).slice(0, 4);
+          for (const t of cashTwos) {
+            const nsq = [...sq];
+            nsq[t.i] = t.in1Id;
+            nsq[t.j] = t.in2Id;
+            const nIdx = new Int16Array(st.sqIdx);
+            nIdx[t.i] = t.in1Idx;
+            nIdx[t.j] = t.in2Idx;
+            const moves = [{ outId: t.out1Id, inId: t.in1Id }, { outId: t.out2Id, inId: t.in2Id }];
+            consider(st, nsq, nIdx, moves, t.nb);
+            pushTopTwo(t, nsq, nIdx, moves);
+          }
         }
 
         if (maxPerGw >= 3 && remBudget >= 3 && st.hitsUsed + Math.max(0, 3 - st.ft) <= maxTotalHits && topTwo.length > 0) {
@@ -1820,33 +2088,31 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
               cc3[fast.clubByIdx[idx]]++;
             }
             const movedIn1 = base.moves[0].inId, movedIn2 = base.moves[1].inId;
-            const baseFBonus = (step === 0)
-              ? ((forceSellSet.has(base.moves[0].outId) ? 50 : 0) + (forceSellSet.has(base.moves[1].outId) ? 50 : 0))
-              : 0;
+            const baseCFix = base.cFix || 0;
             for (let k = 0; k < 15; k++) {
               const out3Id = bSq[k];
-              if (lockedSet.has(out3Id) || out3Id === movedIn1 || out3Id === movedIn2) continue;
+              if (stepLocks.has(out3Id) || out3Id === movedIn1 || out3Id === movedIn2) continue;
               const out3 = pool.get(out3Id);
               const out3Idx = out3.idx;
               const out3Club = out3.club_id;
-              const fBonus3 = baseFBonus + ((step === 0 && forceSellSet.has(out3Id)) ? 50 : 0);
+              const out3Bonus = baseCFix + (stepBans.has(out3Id) ? VIOL_PEN : 0);
               const list3 = sc[out3.position];
-              const lim3 = Math.min(10, list3.length);
-              for (let r = 0; r < lim3; r++) {
+              for (let r = 0; r < list3.length; r++) {
                 const in3 = list3[r];
                 if (in3Sq[in3.idx]) continue;
                 const nb = base.nb + out3.price_t - in3.price_t;
                 if (nb < 0) continue;
                 if (in3.club_id !== out3Club && cc3[in3.club_id] >= 3) continue;
+                const in3Bonus = stepLocks.has(in3.fpl_id) ? VIOL_PEN : 0;
                 w3[k] = in3.idx;
-                const la = lookaheadFast(w3, step) + fBonus3 - (st.soldEver.has(in3.fpl_id) ? 0.8 : 0);
+                const la = lookaheadFast(w3, step) + out3Bonus + in3Bonus - (st.soldEver.has(in3.fpl_id) ? 0.8 : 0);
                 threeMoves.push({ base, k, out3Id, in3Id: in3.fpl_id, in3Idx: in3.idx, nb, la });
               }
               w3[k] = out3Idx;
             }
           }
           threeMoves.sort((a, b) => b.la - a.la);
-          for (let m = 0; m < Math.min(6, threeMoves.length); m++) {
+          for (let m = 0; m < Math.min(hasAnyConstraints ? 10 : 6, threeMoves.length); m++) {
             const tr = threeMoves[m];
             const nsq = [...tr.base.nsq];
             nsq[tr.k] = tr.in3Id;
@@ -1858,11 +2124,36 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
       }
     }
 
-    beam = [...nextMap.values()].sort((a, b) => b.priority - a.priority).slice(0, beamWidth);
+    const allNext = [...nextMap.values()].sort((a, b) =>
+      (a.accViol - b.accViol) || (a.infeasPen - b.infeasPen) || (b.priority - a.priority)
+    );
+    if (hasFutureLocks[step] && allNext.length > beamWidth) {
+      const mainCount = Math.max(4, beamWidth - 4);
+      const chosen = allNext.slice(0, mainCount);
+      const chosenSet = new Set(chosen);
+      // Reserve 4 beam slots for highest cash/FT-flexible states to fund future locks
+      const prep = allNext
+        .filter(x => !chosenSet.has(x) && x.accViol === allNext[0].accViol && x.infeasPen === allNext[0].infeasPen)
+        .sort((a, b) => ((b.bank + b.ft * 15) - (a.bank + a.ft * 15)) || (b.priority - a.priority))
+        .slice(0, beamWidth - mainCount);
+      beam = [...chosen, ...prep];
+    } else {
+      beam = allNext.slice(0, beamWidth);
+    }
   }
 
   const best = beam[0];
   if (!best) return null;
+  const unmetConstraints = [];
+  for (let s = 0; s < H; s++) {
+    const sqSet = new Set(best.history[s].squad);
+    for (const id of lockByStep[s]) {
+      if (!sqSet.has(id)) unmetConstraints.push({ type: 'lock', fpl_id: id, gwIdx: gwIndices[s], step: s });
+    }
+    for (const id of banByStep[s]) {
+      if (sqSet.has(id)) unmetConstraints.push({ type: 'ban', fpl_id: id, gwIdx: gwIndices[s], step: s });
+    }
+  }
   return {
     mode: 'transfers',
     squad: best.squad,
@@ -1873,6 +2164,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     totalTransfers: best.transfersUsed,
     totalHits: best.hitsUsed,
     totalOpen: 0,
+    unmetConstraints,
     weeks: best.history,
   };
 }
@@ -1891,6 +2183,8 @@ OPTIMIZER_UI_JS = r'''
   const { pool, gws: GW_LIST } = buildPlayerPool(report);
 
   const ROLL_LABELS = { 0: 'Off', 0.35: 'Low', 0.65: 'Med', 1: 'High' };
+  const LOCK_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.2" y="7.2" width="9.6" height="6.8" rx="1.6"/><path d="M5.4 7.2V5a2.6 2.6 0 0 1 5.2 0v2.2"/></svg>';
+  const BAN_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M4.2 11.8L11.8 4.2"/></svg>';
 
   const state = {
     tab: 'forecast',
@@ -1905,8 +2199,8 @@ OPTIMIZER_UI_JS = r'''
     baseSquad: null,
     bankTenths: 0,
     budgetTenths: 1000,
-    locked: new Set(),
-    forceSell: new Set(),
+    rules: new Map(),          // fpl_id -> { type: 'lock'|'ban', scope: 'all'|'gw:<N>'|'from:<N>' }
+    rulesDirty: false,
     // Multi-week editable ledger + open removed slots per step
     planMoves: Array.from({ length: GW_LIST.length }, () => []),
     pendingOut: Array.from({ length: GW_LIST.length }, () => []),
@@ -1926,6 +2220,124 @@ OPTIMIZER_UI_JS = r'''
   };
 
   function activeGwIndices() { return Array.from({ length: state.horizon }, (_, i) => i); }
+
+  function ruleAppliesToGw(rule, gwNum) {
+    if (!rule) return false;
+    if (rule.scope === 'all') return true;
+    if (rule.scope.startsWith('gw:')) return Number(rule.scope.slice(3)) === gwNum;
+    if (rule.scope.startsWith('from:')) return gwNum >= Number(rule.scope.slice(5));
+    return false;
+  }
+
+  function ruleScopeLabel(scope) {
+    if (scope === 'all') return 'All GWs';
+    if (scope.startsWith('gw:')) return `GW${scope.slice(3)}`;
+    if (scope.startsWith('from:')) return `GW${scope.slice(5)}+`;
+    return scope;
+  }
+
+  function buildStepConstraints(gwi) {
+    const H = gwi.length;
+    const lockByStep = Array.from({ length: H }, () => new Set());
+    const banByStep = Array.from({ length: H }, () => new Set());
+    const wcLocked = new Set();
+    const wcExcluded = new Set();
+    for (const [fid, rule] of state.rules.entries()) {
+      let anyMatch = false;
+      for (let s = 0; s < H; s++) {
+        const gwNum = GW_LIST[gwi[s]];
+        if (ruleAppliesToGw(rule, gwNum)) {
+          anyMatch = true;
+          if (rule.type === 'lock') lockByStep[s].add(fid);
+          else banByStep[s].add(fid);
+        }
+      }
+      if (anyMatch || state.mode === 'wildcard') {
+        if (rule.type === 'lock') wcLocked.add(fid);
+        else wcExcluded.add(fid);
+      }
+    }
+    return { lockByStep, banByStep, wcLocked, wcExcluded };
+  }
+
+  function renderConstraintsBar() {
+    const bar = document.getElementById('constraintsBar');
+    if (state.rules.size === 0) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    bar.hidden = false;
+    const gwi = activeGwIndices();
+    const activeGws = gwi.map(i => GW_LIST[i]);
+    const isWc = state.mode === 'wildcard';
+
+    const scopeOptionsHtml = (curScope) => {
+      const opts = [['all', 'All GWs']];
+      for (const gw of activeGws) opts.push([`gw:${gw}`, `GW${gw}`]);
+      for (let i = 1; i < activeGws.length - 1; i++) opts.push([`from:${activeGws[i]}`, `GW${activeGws[i]}+`]);
+      // Preserve an out-of-horizon scope cleanly if user shrunk horizon
+      if (!opts.some(([v]) => v === curScope)) opts.push([curScope, ruleScopeLabel(curScope)]);
+      return opts.map(([v, lbl]) => `<option value="${v}"${v === curScope ? ' selected' : ''}>${lbl}</option>`).join('');
+    };
+
+    const pills = [...state.rules.entries()].map(([fid, rule]) => {
+      const p = pool.get(fid);
+      if (!p) return '';
+      const icon = rule.type === 'lock' ? LOCK_SVG : BAN_SVG;
+      const scopeCtrl = isWc
+        ? ''
+        : `<select class="rule-scope" data-rule-fid="${fid}" aria-label="Gameweek scope for ${esc(p.web_name)}">${scopeOptionsHtml(rule.scope)}</select>`;
+      return `<span class="rule-pill ${rule.type}">${icon}<b>${esc(p.web_name)}</b>${scopeCtrl}<button type="button" class="rule-x" data-rule-del="${fid}" title="Remove rule" aria-label="Remove rule for ${esc(p.web_name)}">×</button></span>`;
+    }).join('');
+
+    const applyBtn = state.baseSquad || isWc
+      ? `<button type="button" class="btn btn-sm ${state.rulesDirty ? 'btn-accent' : ''}" data-rules-act="apply">${state.rulesDirty ? 'Apply &amp; Optimize' : 'Re-optimize'}</button>`
+      : '';
+    bar.innerHTML = `<span class="rules-lbl">Locks &amp; Bans</span>${pills}<span class="rules-actions">${applyBtn}<button type="button" class="btn-link" data-rules-act="clear" style="font-size:12px">Clear all</button></span>`;
+  }
+
+  function toggleRule(fid, type) {
+    const p = pool.get(fid);
+    if (!p) return;
+    const gwi = activeGwIndices();
+    const step = Math.min(state.selectedStep, gwi.length - 1);
+    const curGw = GW_LIST[gwi[step]];
+    const inBase = Boolean(state.baseSquad && state.baseSquad.includes(fid));
+    const cur = state.rules.get(fid);
+
+    if (cur && cur.type === type && (state.mode === 'wildcard' || ruleAppliesToGw(cur, curGw))) {
+      state.rules.delete(fid);
+      state.rulesDirty = true;
+      setStatus(`Removed ${type} on <b>${esc(p.web_name)}</b>.`, 'ok');
+    } else if (cur && cur.type === type && state.mode !== 'wildcard') {
+      // Already has this rule on another GW -> expand cleanly to cover current GW too
+      let nextScope = 'all';
+      if (cur.scope.startsWith('gw:')) {
+        const prevGw = Number(cur.scope.slice(3));
+        if (curGw > prevGw) nextScope = `from:${prevGw}`;
+      }
+      state.rules.set(fid, { type, scope: nextScope });
+      state.rulesDirty = true;
+      setStatus(`Updated ${type} on <b>${esc(p.web_name)}</b> to <b>${ruleScopeLabel(nextScope)}</b> — click <b>Apply &amp; Optimize</b> to solve around it.`, 'ok');
+    } else {
+      let scope = 'all';
+      if (state.mode !== 'wildcard') {
+        if (type === 'lock') {
+          scope = (step === 0 && inBase) ? 'all' : `gw:${curGw}`;
+        } else {
+          scope = (step > 0 && inBase) ? `from:${curGw}` : 'all';
+        }
+      }
+      state.rules.set(fid, { type, scope });
+      state.rulesDirty = true;
+      const verb = type === 'lock' ? 'Locked' : 'Banned';
+      const scopeTxt = state.mode === 'wildcard' ? 'Wildcard' : ruleScopeLabel(scope);
+      setStatus(`${verb} <b>${esc(p.web_name)}</b> (${scopeTxt}) — click <b>Apply &amp; Optimize</b> to solve around it.`, 'ok');
+    }
+    updateControls();
+    if (state.plans[state.activePlanKey]) renderWorkspace();
+  }
 
   function setTab(tab) {
     state.tab = tab;
@@ -1969,9 +2381,10 @@ OPTIMIZER_UI_JS = r'''
     document.getElementById('optDrawer').hidden = !state.drawerOpen;
     document.getElementById('btnOptions').classList.toggle('open', state.drawerOpen);
     document.getElementById('btnOptions').setAttribute('aria-expanded', String(state.drawerOpen));
-    const hasCustomOpts = isWc || state.maxHits === 0 || !state.useBench || state.locked.size > 0 || state.forceSell.size > 0;
+    const hasCustomOpts = isWc || state.maxHits === 0 || !state.useBench || state.rules.size > 0;
     document.getElementById('optDot').hidden = !hasCustomOpts;
-    document.getElementById('btnResetConstraints').hidden = (state.locked.size === 0 && state.forceSell.size === 0);
+    document.getElementById('btnResetConstraints').hidden = state.rules.size === 0;
+    renderConstraintsBar();
   }
 
   function shirtSvg(teamShort, isGk) {
@@ -2253,13 +2666,16 @@ OPTIMIZER_UI_JS = r'''
     setTimeout(() => {
       try {
         const t0 = performance.now();
+        const c = buildStepConstraints(gwi);
+        state.rulesDirty = false;
         if (state.mode === 'wildcard') {
           const wc = optimizeWildcard(pool, gwi, state.budgetTenths, {
-            locked: state.locked,
+            locked: c.wcLocked,
+            excluded: c.wcExcluded,
             useBench: state.useBench,
           });
           if (!wc) {
-            setStatus('Could not find a valid 15-man squad within that budget and lock constraints.', 'err');
+            setStatus('Could not find a valid 15-man squad within that budget and your lock/ban constraints.', 'err');
             return;
           }
           const hold = state.baseSquad
@@ -2269,15 +2685,16 @@ OPTIMIZER_UI_JS = r'''
           state.activePlanKey = 'best';
           state.selectedStep = 0;
           const ms = Math.round(performance.now() - t0);
-          setStatus(`Built optimal ${state.horizon}-GW Wildcard (£${(wc.cost / 10).toFixed(1)}m) in ${ms}ms.`, 'ok');
+          const rTag = state.rules.size > 0 ? ` · ${state.rules.size} rule${state.rules.size === 1 ? '' : 's'}` : '';
+          setStatus(`Built optimal ${state.horizon}-GW Wildcard (£${(wc.cost / 10).toFixed(1)}m${rTag}) in ${ms}ms.`, 'ok');
           renderWorkspace();
           return;
         }
 
         const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench);
         const best = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
-          locked: state.locked,
-          forceSell: state.forceSell,
+          lockByStep: c.lockByStep,
+          banByStep: c.banByStep,
           maxTotalHits: state.maxHits,
           rollBias: state.rollBias,
           maxPerGw: 3,
@@ -2288,25 +2705,40 @@ OPTIMIZER_UI_JS = r'''
         const plans = { custom, best, hold };
         if (best && best.totalHits > 0 && state.maxHits > 0) {
           const noHit = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
-            locked: state.locked,
-            forceSell: state.forceSell,
+            lockByStep: c.lockByStep,
+            banByStep: c.banByStep,
             maxTotalHits: 0,
             rollBias: state.rollBias,
             maxPerGw: 3,
             useBench: state.useBench,
           });
-          if (noHit) plans.noHit = noHit;
+          if (noHit && (!noHit.unmetConstraints || noHit.unmetConstraints.length === 0)) plans.noHit = noHit;
         }
         state.plans = plans;
         state.activePlanKey = 'custom';
         state.selectedStep = 0;
         const ms = Math.round(performance.now() - t0);
         const gain = custom.totalEff - hold.totalEff;
-        const rbTag = state.rollBias > 0 ? ` (Roll Bias: ${ROLL_LABELS[state.rollBias] || state.rollBias})` : '';
-        setStatus(
-          `Optimized ${state.horizon}-GW plan${rbTag} in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'}, <b>${custom.ftEnd} FT</b> left (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
-          'ok'
-        );
+        const tags = [];
+        if (state.rules.size > 0) tags.push(`${state.rules.size} rule${state.rules.size === 1 ? '' : 's'}`);
+        if (state.rollBias > 0) tags.push(`Roll Bias: ${ROLL_LABELS[state.rollBias] || state.rollBias}`);
+        const tagStr = tags.length ? ` (${tags.join(' · ')})` : '';
+        if (best && best.unmetConstraints && best.unmetConstraints.length > 0) {
+          const desc = best.unmetConstraints.slice(0, 3).map(u => {
+            const p = pool.get(u.fpl_id);
+            return `${u.type === 'lock' ? 'Lock' : 'Ban'} <b>${esc(p ? p.web_name : u.fpl_id)}</b> in GW${GW_LIST[u.gwIdx]}`;
+          }).join(', ');
+          const extra = best.unmetConstraints.length > 3 ? ` (+${best.unmetConstraints.length - 3} more)` : '';
+          setStatus(
+            `Could not satisfy all rules (${desc}${extra}) — try enabling <b>Allow -4</b> in Options, checking club/position limits, or relaxing a rule.`,
+            'err'
+          );
+        } else {
+          setStatus(
+            `Optimized ${state.horizon}-GW plan${tagStr} in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'}, <b>${custom.ftEnd} FT</b> left (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
+            'ok'
+          );
+        }
         renderWorkspace();
       } finally {
         btn.disabled = false;
@@ -2425,10 +2857,23 @@ OPTIMIZER_UI_JS = r'''
           ? combined.join('')
           : `<div class="gw-roll">${plan.mode === 'hold' ? 'No transfers' : `Roll → ${wk.ftAfter} FT`}</div>`;
       }
+      const gwRuleTags = [];
+      if (plan.mode !== 'wildcard' && state.rules.size > 0) {
+        for (const [fid, rule] of state.rules.entries()) {
+          if (!ruleAppliesToGw(rule, gwNum)) continue;
+          const rp = pool.get(fid);
+          if (!rp) continue;
+          gwRuleTags.push(`<span class="gw-rule-tag ${rule.type}">${rule.type === 'lock' ? LOCK_SVG : BAN_SVG}${esc(rp.web_name)}</span>`);
+        }
+      }
+      const rulesRowHtml = gwRuleTags.length
+        ? `<div class="gw-rules">${gwRuleTags.slice(0, 3).join('')}${gwRuleTags.length > 3 ? `<span class="gw-rule-tag lock">+${gwRuleTags.length - 3}</span>` : ''}</div>`
+        : '';
       return `<div class="gw-card ${idx === state.selectedStep ? 'active' : ''}" data-step="${idx}" role="button" tabindex="0">
         <div class="gw-card-head"><b>GW${gwNum}</b><span class="gw-card-score"><span class="gw-card-pts">${wk.netXiCap.toFixed(1)}</span>${deltaBadge}</span></div>
         <div class="gw-card-cap">C · <strong>${esc(capName)}</strong></div>
         ${movesHtml}
+        ${rulesRowHtml}
       </div>`;
     }).join('');
 
@@ -2461,11 +2906,17 @@ OPTIMIZER_UI_JS = r'''
         ? `<span class="fh-flag" title="${esc(p.news || 'Unavailable')}">!</span>`
         : ((p.status === 'd' || (p.chance != null && p.chance < 100)) ? `<span class="fh-flag warn" title="${esc(p.news || (p.chance + '%'))}">?</span>` : '');
       const isNewIn = newInMoveIdx.has(p.fpl_id);
+      const pRule = state.rules.get(p.fpl_id);
+      const isLockedHere = Boolean(pRule && pRule.type === 'lock' && (plan.mode === 'wildcard' || ruleAppliesToGw(pRule, gwNum)));
+      const isBannedHere = Boolean(pRule && pRule.type === 'ban' && (plan.mode === 'wildcard' || ruleAppliesToGw(pRule, gwNum)));
+      const ruleBadge = isLockedHere
+        ? `<span class="fh-rule-badge lock" title="Locked (${ruleScopeLabel(pRule.scope)})">${LOCK_SVG}</span>`
+        : (isBannedHere ? `<span class="fh-rule-badge ban" title="Banned (${ruleScopeLabel(pRule.scope)})">${BAN_SVG}</span>` : '');
       const cls = [
         'fh-p',
         isNewIn ? 'new-in' : '',
-        state.locked.has(p.fpl_id) ? 'locked' : '',
-        state.forceSell.has(p.fpl_id) ? 'forced-sell' : '',
+        isLockedHere ? 'locked' : '',
+        isBannedHere ? 'banned' : '',
       ].filter(Boolean).join(' ');
       const removeBtn = canEdit
         ? `<button type="button" class="fh-x" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove ${esc(p.web_name)} (frees £${p.price.toFixed(1)}m)">×</button>`
@@ -2475,7 +2926,7 @@ OPTIMIZER_UI_JS = r'''
         : '';
       return `<div class="${cls}" draggable="${canEdit ? 'true' : 'false'}" data-drop-slot="1" data-fid="${p.fpl_id}" data-pos="${p.position}" data-fotmob="${esc(p.fotmob_id || '')}" data-gw="${gwNum}" title="${esc(p.name)} (${esc(p.team_short)}) · £${p.price.toFixed(1)}m${p.news ? ' · ' + esc(p.news) : ''}">
         ${undoBtn}${removeBtn}
-        <div class="fh-shirt">${shirtSvg(p.team_short, p.position === 'GK')}${badge}${flag}</div>
+        <div class="fh-shirt">${shirtSvg(p.team_short, p.position === 'GK')}${badge}${flag}${ruleBadge}</div>
         <div class="fh-card-plate">
           <div class="fh-name">${esc(p.web_name)}</div>
           <div class="fh-fix">${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div>
@@ -2598,19 +3049,25 @@ OPTIMIZER_UI_JS = r'''
     const rowsHtml = sqPlayers.map(p => {
       const gwVal = p.xpts[wk.gwIdx] || 0;
       const hTot = gwi.reduce((s, i) => s + (p.xpts[i] || 0), 0);
-      const isLocked = state.locked.has(p.fpl_id);
-      const isSell = state.forceSell.has(p.fpl_id);
+      const rule = state.rules.get(p.fpl_id);
+      const lockHere = Boolean(rule && rule.type === 'lock' && (plan.mode === 'wildcard' || ruleAppliesToGw(rule, gwNum)));
+      const lockOther = Boolean(rule && rule.type === 'lock' && !lockHere);
+      const banHere = Boolean(rule && rule.type === 'ban' && (plan.mode === 'wildcard' || ruleAppliesToGw(rule, gwNum)));
+      const banOther = Boolean(rule && rule.type === 'ban' && !banHere);
       const isNewIn = newInMoveIdx.has(p.fpl_id);
       const gwCell = p.fotmob_id
         ? `<button class="score" style="font-size:13px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwVal.toFixed(1)}</button>`
         : `<span class="empty">${gwVal.toFixed(1)}</span>`;
-      const actions = `<div class="act-btns ${isLocked || isSell || isNewIn ? 'has-active' : ''}">
-        ${canEdit && isNewIn ? `<button type="button" class="act-btn sell-on" data-cancel-step="${step}" data-cancel-idx="${newInMoveIdx.get(p.fpl_id)}" title="Cancel transfer">↩</button>` : ''}
-        <button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}" title="Lock">L</button>
-        ${canEdit ? `<button type="button" class="act-btn ${isSell ? 'sell-on' : ''}" data-act="sell" data-fid="${p.fpl_id}" title="Force sell in optimizer">S</button>` : ''}
-        ${canEdit ? `<button type="button" class="act-btn" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove player (frees £${p.price.toFixed(1)}m)">×</button>` : ''}
+      const lockTitle = lockHere ? `Locked (${ruleScopeLabel(rule.scope)}) — click to unlock` : (lockOther ? `Locked in ${ruleScopeLabel(rule.scope)} — click to also lock GW${gwNum}` : `Lock ${p.web_name} in optimizer`);
+      const banTitle = banHere ? `Banned (${ruleScopeLabel(rule.scope)}) — click to unban` : (banOther ? `Banned in ${ruleScopeLabel(rule.scope)} — click to also ban GW${gwNum}` : `Ban ${p.web_name} in optimizer (force sell)`);
+      const actions = `<div class="act-btns ${lockHere || banHere || isNewIn ? 'has-active' : ''}">
+        ${canEdit && isNewIn ? `<button type="button" class="act-btn icon-btn sell-on" data-cancel-step="${step}" data-cancel-idx="${newInMoveIdx.get(p.fpl_id)}" title="Cancel transfer">↩</button>` : ''}
+        <button type="button" class="act-btn icon-btn ${lockHere ? 'lock-on' : (lockOther ? 'lock-other' : '')}" data-act="lock" data-fid="${p.fpl_id}" title="${esc(lockTitle)}" aria-label="${esc(lockTitle)}">${LOCK_SVG}</button>
+        <button type="button" class="act-btn icon-btn ${banHere ? 'ban-on' : (banOther ? 'ban-other' : '')}" data-act="ban" data-fid="${p.fpl_id}" title="${esc(banTitle)}" aria-label="${esc(banTitle)}">${BAN_SVG}</button>
+        ${canEdit ? `<button type="button" class="act-btn icon-btn" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove player (frees £${p.price.toFixed(1)}m)" aria-label="Remove ${esc(p.web_name)}">×</button>` : ''}
       </div>`;
-      return `<tr draggable="${canEdit ? 'true' : 'false'}" data-drop-slot="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
+      const rowCls = lockHere ? 'is-locked' : (banHere ? 'is-banned' : '');
+      return `<tr class="${rowCls}" draggable="${canEdit ? 'true' : 'false'}" data-drop-slot="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
         <td><div class="p-cell"><span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
         <td class="price-col">£${p.price.toFixed(1)}</td>
         <td>${gwCell}</td>
@@ -2619,9 +3076,9 @@ OPTIMIZER_UI_JS = r'''
       </tr>`;
     }).join('');
     document.getElementById('squadTable').innerHTML =
-      `<thead><tr><th>GW${gwNum} Squad</th><th>£</th><th class="cur-gw">GW${gwNum} Pts</th><th>${state.horizon}W Pts</th><th>Edit</th></tr></thead><tbody>${openRowsHtml}${rowsHtml}</tbody>`;
+      `<thead><tr><th>GW${gwNum} Squad</th><th>£</th><th class="cur-gw">GW${gwNum} Pts</th><th>${state.horizon}W Pts</th><th>Actions</th></tr></thead><tbody>${openRowsHtml}${rowsHtml}</tbody>`;
     document.getElementById('inspectorNote').innerHTML =
-      `Click <b>×</b> to remove a player and free their budget, <b>↩</b> to cancel a transfer, or switch to <b>All Players</b> to browse all ${pool.size} players.`;
+      `Click <b>Lock</b> to keep a player, <b>Ban</b> to force-sell them in Optimize, or <b>×</b> to remove them manually. Switch to <b>All Players</b> to lock future targets (e.g. pick GW${GW_LIST[1] || gwNum} &amp; Lock).`;
   }
 
   function renderAllPlayersTable(plan, wk, activeOpen) {
@@ -2680,34 +3137,49 @@ OPTIMIZER_UI_JS = r'''
 
     const rowsHtml = shown.map(({ p, gwPts, hTot, val }) => {
       const inWk = ownedSet.has(p.fpl_id);
-      const isLocked = state.locked.has(p.fpl_id);
+      const rule = state.rules.get(p.fpl_id);
+      const lockHere = Boolean(rule && rule.type === 'lock' && (plan.mode === 'wildcard' || ruleAppliesToGw(rule, gwNum)));
+      const lockOther = Boolean(rule && rule.type === 'lock' && !lockHere);
+      const banHere = Boolean(rule && rule.type === 'ban' && (plan.mode === 'wildcard' || ruleAppliesToGw(rule, gwNum)));
+      const banOther = Boolean(rule && rule.type === 'ban' && !banHere);
       const canDrag = canEdit && !inWk;
       // Check if an open slot of this player's position exists (enables 1-click fill!)
       const matchingOpen = (activeOpen && activeOpen.position === p.position)
         ? activeOpen
         : openSlots.find(o => o.position === p.position);
 
-      let actionHtml = '';
+      const lockTitle = lockHere
+        ? `Locked (${ruleScopeLabel(rule.scope)}) — click to unlock`
+        : (lockOther ? `Locked in ${ruleScopeLabel(rule.scope)} — click to also lock GW${gwNum}` : `Lock ${p.web_name} in GW${gwNum}`);
+      const banTitle = banHere
+        ? `Banned (${ruleScopeLabel(rule.scope)}) — click to unban`
+        : (banOther ? `Banned in ${ruleScopeLabel(rule.scope)} — click to also ban GW${gwNum}` : `Ban ${p.web_name} from optimizer`);
+
+      let primaryHtml = '';
       if (inWk) {
-        actionHtml = `<span class="owned-pill">Owned</span>`;
+        primaryHtml = `<span class="owned-pill">Owned</span>`;
       } else if (canEdit) {
         if (matchingOpen) {
           const chk = checkFillOpenSlot(wk, matchingOpen.outId, p.fpl_id);
           const lbl = p.fpl_id === matchingOpen.outId ? '↩ Keep' : '+ Add';
-          actionHtml = `<button type="button" class="act-btn apply-btn" data-act="fill-open" data-open-out="${matchingOpen.outId}" data-fid="${p.fpl_id}" ${chk.ok || p.fpl_id === matchingOpen.outId ? '' : `disabled title="${esc(chk.reason)}"`}>${lbl}</button>`;
+          primaryHtml = `<button type="button" class="act-btn apply-btn" data-act="fill-open" data-open-out="${matchingOpen.outId}" data-fid="${p.fpl_id}" ${chk.ok || p.fpl_id === matchingOpen.outId ? '' : `disabled title="${esc(chk.reason)}"`}>${lbl}</button>`;
         } else {
-          actionHtml = `<button type="button" class="act-btn apply-btn" data-act="bring-in" data-fid="${p.fpl_id}">+ Add</button>`;
+          primaryHtml = `<button type="button" class="act-btn apply-btn" data-act="bring-in" data-fid="${p.fpl_id}">+ Add</button>`;
         }
-      } else {
-        actionHtml = `<button type="button" class="act-btn ${isLocked ? 'lock-on' : ''}" data-act="lock" data-fid="${p.fpl_id}">${isLocked ? 'Locked' : '+ Lock'}</button>`;
       }
+      const actionHtml = `<div class="act-btns has-active">
+        <button type="button" class="act-btn icon-btn ${lockHere ? 'lock-on' : (lockOther ? 'lock-other' : '')}" data-act="lock" data-fid="${p.fpl_id}" title="${esc(lockTitle)}" aria-label="${esc(lockTitle)}">${LOCK_SVG}</button>
+        <button type="button" class="act-btn icon-btn ${banHere ? 'ban-on' : (banOther ? 'ban-other' : '')}" data-act="ban" data-fid="${p.fpl_id}" title="${esc(banTitle)}" aria-label="${esc(banTitle)}">${BAN_SVG}</button>
+        ${primaryHtml}
+      </div>`;
 
       const gwCell = p.fotmob_id
         ? `<button class="score" style="font-size:13px" data-player="${esc(p.fotmob_id)}" data-scope="gw:${gwNum}">${gwPts.toFixed(1)}</button>`
         : `<span class="empty">${gwPts.toFixed(1)}</span>`;
       const valSub = state.topSort === 'value' ? `<div class="p-name-sub">${val.toFixed(2)}/£</div>` : '';
+      const rowCls = [inWk ? 'is-owned' : '', lockHere ? 'is-locked' : '', banHere ? 'is-banned' : ''].filter(Boolean).join(' ');
 
-      return `<tr class="${inWk ? 'is-owned' : ''}" draggable="${canDrag ? 'true' : 'false'}" data-drag-top="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
+      return `<tr class="${rowCls}" draggable="${canDrag ? 'true' : 'false'}" data-drag-top="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
         <td><div class="p-cell">${canDrag ? '<span class="drag-grip" title="Drag onto pitch">⋮⋮</span>' : ''}<span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
         <td class="price-col">£${p.price.toFixed(1)}</td>
         <td>${gwCell}</td>
@@ -2723,7 +3195,7 @@ OPTIMIZER_UI_JS = r'''
         <th class="${state.topSort === 'price' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="price">£${thArrow('price')}</button></th>
         <th class="${state.topSort === 'gw' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="gw">GW${gwNum} Pts${thArrow('gw')}</button></th>
         <th class="${state.topSort === 'horizon' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="horizon">${state.horizon}W Pts${thArrow('horizon')}</button></th>
-        <th>Add</th>
+        <th>Actions</th>
       </tr></thead><tbody>${rowsHtml}</tbody>`;
 
     const showMoreBtn = document.getElementById('btnShowAllPlayers');
@@ -2735,8 +3207,8 @@ OPTIMIZER_UI_JS = r'''
     }
 
     document.getElementById('inspectorNote').innerHTML = canEdit
-      ? `Includes all <b>${pool.size}</b> FPL players (including 0-pt enablers). Click column headers or sort pills to flip ↑/↓, drag onto pitch, or click <b>+ Add</b>.`
-      : `Click <b>+ Lock</b> to pin any player into your Wildcard build.`;
+      ? `Select any GW card above, then click <b>Lock</b> to force a player into that GW (or <b>Ban</b> to exclude them) and hit <b>Optimize</b>. Or drag / click <b>+ Add</b> to plan manually.`
+      : `Click <b>Lock</b> to require a player or <b>Ban</b> to exclude them from your Wildcard build.`;
   }
 
   function setTopSort(col) {
@@ -2954,8 +3426,8 @@ OPTIMIZER_UI_JS = r'''
       state.plans = {};
       state.activePlanKey = 'custom';
       state.selectedStep = 0;
-      state.locked.clear();
-      state.forceSell.clear();
+      state.rules.clear();
+      state.rulesDirty = false;
 
       document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
       document.getElementById('budgetInput').value = (state.budgetTenths / 10).toFixed(1);
@@ -3029,8 +3501,8 @@ OPTIMIZER_UI_JS = r'''
         state.plans = {};
         state.activePlanKey = 'custom';
         state.selectedStep = 0;
-        state.locked.clear();
-        state.forceSell.clear();
+        state.rules.clear();
+        state.rulesDirty = false;
         document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
         document.getElementById('budgetInput').value = '100.0';
         setStatus(`Loaded optimal GW${GW_LIST[0]} £100m template.`, 'ok');
@@ -3054,10 +3526,45 @@ OPTIMIZER_UI_JS = r'''
   document.getElementById('ftPlus').addEventListener('click', () => { if (state.ft < 5) { state.ft++; updateControls(); if (state.baseSquad) rebuildLedgerPlans(true); } });
 
   document.getElementById('btnResetConstraints').addEventListener('click', () => {
-    state.locked.clear();
-    state.forceSell.clear();
+    state.rules.clear();
+    state.rulesDirty = false;
     updateControls();
     if (state.plans[state.activePlanKey]) renderWorkspace();
+  });
+
+  document.getElementById('constraintsBar').addEventListener('change', e => {
+    const sel = e.target.closest('select.rule-scope[data-rule-fid]');
+    if (!sel) return;
+    const fid = Number(sel.dataset.ruleFid);
+    const rule = state.rules.get(fid);
+    if (!rule) return;
+    rule.scope = sel.value;
+    state.rulesDirty = true;
+    updateControls();
+    if (state.plans[state.activePlanKey]) renderWorkspace();
+  });
+
+  document.getElementById('constraintsBar').addEventListener('click', e => {
+    const del = e.target.closest('button[data-rule-del]');
+    if (del) {
+      const fid = Number(del.dataset.ruleDel);
+      state.rules.delete(fid);
+      state.rulesDirty = state.rules.size > 0;
+      updateControls();
+      if (state.plans[state.activePlanKey]) renderWorkspace();
+      return;
+    }
+    const act = e.target.closest('button[data-rules-act]');
+    if (!act) return;
+    if (act.dataset.rulesAct === 'apply') {
+      runOptimize();
+    } else if (act.dataset.rulesAct === 'clear') {
+      state.rules.clear();
+      state.rulesDirty = false;
+      updateControls();
+      if (state.plans[state.activePlanKey]) renderWorkspace();
+      setStatus('Cleared all locks and bans.', 'ok');
+    }
   });
 
   document.getElementById('modeSeg').addEventListener('click', e => {
@@ -3204,13 +3711,9 @@ OPTIMIZER_UI_JS = r'''
       const a = act.dataset.act;
       const fid = Number(act.dataset.fid);
       if (a === 'lock') {
-        if (state.locked.has(fid)) state.locked.delete(fid);
-        else { state.locked.add(fid); state.forceSell.delete(fid); }
-        renderWorkspace();
-      } else if (a === 'sell') {
-        if (state.forceSell.has(fid)) state.forceSell.delete(fid);
-        else { state.forceSell.add(fid); state.locked.delete(fid); }
-        renderWorkspace();
+        toggleRule(fid, 'lock');
+      } else if (a === 'ban' || a === 'sell') {
+        toggleRule(fid, 'ban');
       } else if (a === 'remove-out') {
         removePlayerFromStep(state.selectedStep, fid);
       } else if (a === 'fill-open') {

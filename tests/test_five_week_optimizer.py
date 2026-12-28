@@ -123,6 +123,7 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="btnApplyPlan"' not in text
     assert 'id="btnCancelAll"' in text
     assert 'id="rollBiasSeg"' in text
+    assert 'id="constraintsBar"' in text
     assert 'id="inspectorTabs"' in text
     assert 'id="itabTop"' in text
     assert 'id="topSortPriceBtn"' in text
@@ -285,7 +286,35 @@ const rbHigh = S.optimizeTransferPlan(pool, initSq, 50, 2, gwi5, { rollBias: 1.0
 if (rbHigh.ftEnd < rbOff.ftEnd || rbHigh.totalTransfers > rbOff.totalTransfers) {
   throw new Error('Roll Bias failed to protect FTs: ' + JSON.stringify({ off: { t: rbOff.totalTransfers, f: rbOff.ftEnd }, high: { t: rbHigh.totalTransfers, f: rbHigh.ftEnd } }));
 }
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd }));
+
+// 8. Per-GW Lock of an UNOWNED player in GW2 (step 1) + Ban of a top unowned player + Ban of an owned player from GW2+
+// Player 34 is an unowned pricey FWD in synthetic pool; player 32 is another top unowned FWD; player 35 is an owned weak FWD.
+const lockPlan = S.optimizeTransferPlan(pool, initSq, 10, 1, gwi5, {
+  lockByStep: [[], [34], [], [], []],
+  banByStep: [[32], [32, 35], [32, 35], [32, 35], [32, 35]],
+  maxTotalHits: 2,
+  maxPerGw: 3,
+  useBench: true,
+});
+if (!lockPlan || lockPlan.unmetConstraints.length !== 0) {
+  throw new Error('Per-GW lock/ban failed: ' + JSON.stringify(lockPlan && lockPlan.unmetConstraints));
+}
+if (!lockPlan.weeks[1].squad.includes(34)) throw new Error('Locked player 34 missing in GW2');
+for (let s = 0; s < 5; s++) {
+  checkSquad(lockPlan.weeks[s].squad, null);
+  if (lockPlan.weeks[s].bankAfter < 0) throw new Error('Negative bank on lockPlan');
+  if (lockPlan.weeks[s].squad.includes(32)) throw new Error('Banned player 32 present in step ' + s);
+  if (s >= 1 && lockPlan.weeks[s].squad.includes(35)) throw new Error('Banned-from-GW2 player 35 present in step ' + s);
+}
+
+// 9. Wildcard with Lock & Ban
+const wcRule = S.optimizeWildcard(pool, gwi5, 1000, { locked: [34], excluded: [32], useBench: true });
+if (!wcRule) throw new Error('Wildcard with lock & ban failed');
+checkSquad(wcRule.squad, 1000);
+if (!wcRule.squad.includes(34) || wcRule.squad.includes(32)) {
+  throw new Error('Wildcard violated lock/ban');
+}
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],
