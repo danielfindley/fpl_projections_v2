@@ -314,7 +314,39 @@ checkSquad(wcRule.squad, 1000);
 if (!wcRule.squad.includes(34) || wcRule.squad.includes(32)) {
   throw new Error('Wildcard violated lock/ban');
 }
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length }));
+
+// 10. Real FPL selling prices (50% profit tax): selling credits sell_t, re-buying costs now price_t, Wildcard keeps owned at sell_t
+// Player #36 has price_t=105 (£10.5m). Give #36 a real selling price of 95 (£9.5m, e.g. bought at £8.5m).
+const sellMap = new Map([[36, 95]]);
+// Starting bank=5 (£0.5m): selling #36 frees 95 -> total 100, so buying #32 (price_t=65) leaves bank=35 (NOT 45!)
+const spLedger = S.evaluateTransferLedger(pool, initSq, 5, 2, gwi5, [[{ outId: 36, inId: 32 }], [], [], [], []], true, 4, null, sellMap);
+if (spLedger.weeks[0].bankAfter !== 35) {
+  throw new Error('Expected bankAfter=35 using sellPrice=95, got ' + spLedger.weeks[0].bankAfter);
+}
+// Selling #36 in GW1 (+95) then re-buying #36 in GW2 (-105) then selling #36 again in GW3 (+105!)
+const spRebuy = S.evaluateTransferLedger(pool, initSq, 20, 2, gwi5, [
+  [{ outId: 36, inId: 32 }],
+  [{ outId: 32, inId: 36 }],
+  [{ outId: 36, inId: 32 }],
+  [], [],
+], true, 4, null, sellMap);
+// GW1: 20 + 95 - 65 = 50; GW2: 50 + 65 - 105 = 10; GW3: 10 + 105 - 65 = 50 (re-bought at 105 -> sells at 105!)
+if (spRebuy.weeks[0].bankAfter !== 50 || spRebuy.weeks[1].bankAfter !== 10 || spRebuy.weeks[2].bankAfter !== 50) {
+  throw new Error('Selling price re-buy reset failed: ' + spRebuy.weeks.slice(0, 3).map(w => w.bankAfter));
+}
+// Optimizer must respect real selling prices and match evaluateTransferLedger bank to the exact tenth!
+const spOpt = S.optimizeTransferPlan(pool, initSq, 5, 2, gwi5, { sellPrices: sellMap, maxTotalHits: 1, useBench: true });
+const spOptMoves = spOpt.weeks.map(w => w.moves.map(m => ({ outId: m.outId, inId: m.inId })));
+const spOptChk = S.evaluateTransferLedger(pool, initSq, 5, 2, gwi5, spOptMoves, true, 4, null, sellMap);
+if (spOpt.bankEnd !== spOptChk.bankEnd || Math.abs(spOpt.totalEff - spOptChk.totalEff) > 1e-6) {
+  throw new Error('Optimizer sellPrices bank/eff mismatch: ' + JSON.stringify({ opt: spOpt.bankEnd, chk: spOptChk.bankEnd }));
+}
+// Wildcard with sellPrices: keeping owned #36 only costs 95 (not 105)
+const wcSell = S.optimizeWildcard(pool, gwi5, 960, { locked: [36], sellPrices: sellMap, useBench: true });
+if (!wcSell || !wcSell.squad.includes(36) || wcSell.cost > 960) {
+  throw new Error('Wildcard with sellPrices failed');
+}
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length, spBank: spOpt.bankEnd }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],

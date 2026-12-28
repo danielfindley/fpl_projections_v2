@@ -517,6 +517,7 @@ OPTIMIZER_CSS = r'''
 .p-name-main{font-weight:700;color:var(--ink);font-size:13px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:155px}
 .p-name-sub{font-size:11px;color:var(--ink-3);margin-top:1px;font-family:var(--font-mono);white-space:nowrap}
 .price-col{font-family:var(--font-mono);color:var(--ink-2);font-weight:600;font-size:12px}
+.price-sub{display:block;font:500 9.5px/1.2 var(--font-mono);color:var(--ink-3);margin-top:2px;white-space:nowrap}
 .pos-tag{
   display:inline-grid;place-items:center;width:30px;height:20px;border-radius:5px;
   font:700 9.5px/1 var(--font-mono);flex-shrink:0;
@@ -1076,11 +1077,33 @@ function clubCounts(squadIds, pool) {
   return m;
 }
 
-function squadCost(squadIds, pool) {
+function normalizeSellPrices(raw) {
+  if (!raw) return null;
+  const m = new Map();
+  if (typeof raw.get === 'function' && typeof raw.entries === 'function') {
+    for (const [k, v] of raw.entries()) {
+      if (v != null && Number.isFinite(Number(v))) m.set(Number(k), Math.round(Number(v)));
+    }
+    return m.size ? m : null;
+  }
+  for (const [k, v] of Object.entries(raw)) {
+    if (v != null && Number.isFinite(Number(v))) m.set(Number(k), Math.round(Number(v)));
+  }
+  return m.size ? m : null;
+}
+
+function sellPriceOf(pool, id, sellPrices, soldOrig) {
+  if (sellPrices && sellPrices.has(id) && (!soldOrig || !soldOrig.has(id))) {
+    return sellPrices.get(id);
+  }
+  const p = pool.get(id);
+  return p ? p.price_t : 0;
+}
+
+function squadCost(squadIds, pool, sellPrices = null, soldOrig = null) {
   let s = 0;
   for (let i = 0; i < squadIds.length; i++) {
-    const p = pool.get(squadIds[i]);
-    if (p) s += p.price_t;
+    s += sellPriceOf(pool, squadIds[i], sellPrices, soldOrig);
   }
   return s;
 }
@@ -1089,11 +1112,13 @@ function canonicalKey(squadIds) {
   return [...squadIds].sort((a, b) => a - b).join(',');
 }
 
-// === Multi-Week Interactive Transfer Ledger (with Remove-First Open Slots & Batch Budget Pooling) ===
-function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndices, movesByStep, useBench = true, hitCost = 4, pendingOutByStep = null) {
+// === Multi-Week Interactive Transfer Ledger (with Remove-First Open Slots, Batch Pooling & Real FPL Selling Prices) ===
+function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndices, movesByStep, useBench = true, hitCost = 4, pendingOutByStep = null, rawSellPrices = null) {
+  const sellPrices = normalizeSellPrices(rawSellPrices);
   let curSq = [...initSquad];
   let curBank = initBankTenths;
   let curFt = initFt;
+  const soldOrig = new Set();
   let totalTransfers = 0;
   let totalHits = 0;
   let droppedDownstream = 0;
@@ -1132,17 +1157,18 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
         if (idx < 0 || sq.includes(mv.inId)) return null;
         const outP = pool.get(mv.outId), inP = pool.get(mv.inId);
         if (!outP || !inP || outP.position !== inP.position) return null;
+        const outSell = sellPriceOf(pool, mv.outId, sellPrices, soldOrig);
         sq[idx] = mv.inId;
-        bank += outP.price_t - inP.price_t;
+        bank += outSell - inP.price_t;
       }
       // Also account for open pending removals in this GW
       const validPend = [];
       for (const pid of pendList) {
         const idx = sq.indexOf(pid);
         if (idx >= 0) {
-          const p = pool.get(pid);
+          const outSell = sellPriceOf(pool, pid, sellPrices, soldOrig);
           sq.splice(idx, 1);
-          bank += p.price_t;
+          bank += outSell;
           validPend.push(pid);
         }
       }
@@ -1163,7 +1189,8 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
         if (idx < 0 || sq.includes(mv.inId)) { droppedDownstream++; continue; }
         const outP = pool.get(mv.outId), inP = pool.get(mv.inId);
         if (!outP || !inP || outP.position !== inP.position) { droppedDownstream++; continue; }
-        const nb = bank + outP.price_t - inP.price_t;
+        const outSell = sellPriceOf(pool, mv.outId, sellPrices, soldOrig);
+        const nb = bank + outSell - inP.price_t;
         if (nb < 0) { droppedDownstream++; continue; }
         const cc = clubCounts(sq, pool);
         if (inP.team_short !== outP.team_short && (cc.get(inP.team_short) || 0) >= 3) { droppedDownstream++; continue; }
@@ -1175,14 +1202,24 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
       for (const pid of rawPending) {
         const idx = sq.indexOf(pid);
         if (idx >= 0) {
-          const p = pool.get(pid);
+          const outSell = sellPriceOf(pool, pid, sellPrices, soldOrig);
           sq.splice(idx, 1);
-          bank += p.price_t;
+          bank += outSell;
           validPend.push(pid);
         }
       }
       res = { sq, bank, applied, validPend };
     }
+
+    const openSlots = res.validPend.map(outId => {
+      const p = pool.get(outId);
+      const sellT = sellPriceOf(pool, outId, sellPrices, soldOrig);
+      return { outId, position: p.position, price_t: sellT, now_t: p.price_t, web_name: p.web_name };
+    });
+
+    // Any originally-owned player sold (or removed) in this step loses locked profit if ever re-bought later
+    for (const mv of res.applied) soldOrig.add(mv.outId);
+    for (const pid of res.validPend) soldOrig.add(pid);
 
     const k = res.applied.length;
     const hits = Math.max(0, k - curFt);
@@ -1191,16 +1228,12 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
     const ftAfter = Math.min(5, Math.max(0, curFt - k) + 1);
     const ev = evalWeek(res.sq, gi, pool, useBench);
 
-    const openSlots = res.validPend.map(outId => {
-      const p = pool.get(outId);
-      return { outId, position: p.position, price_t: p.price_t, web_name: p.web_name };
-    });
-
     cleanMovesByStep.push(res.applied);
     cleanPendingByStep.push(res.validPend);
     weeks.push({
       gwIdx: gi,
       squad: [...res.sq],
+      soldOrig: new Set(soldOrig),
       openSlots,
       moves: res.applied,
       hits,
@@ -1285,10 +1318,15 @@ function buildCandidatesByPos(pool, gwIndices, lockedSet, excludedSet) {
 function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
   const lockedSet = new Set(opts.locked || []);
   const excludedSet = new Set(opts.excluded || []);
+  const sellPrices = normalizeSellPrices(opts.sellPrices);
+  const effPrice = (p) => (sellPrices && sellPrices.has(p.fpl_id) ? sellPrices.get(p.fpl_id) : p.price_t);
   const useBench = opts.useBench !== false;
   const fast = pool._fast;
   const nSlots = fast.posByIdx.length;
-  const cands = buildCandidatesByPos(pool, gwIndices, lockedSet, excludedSet);
+  // Ensure existing owned players with locked profit value stay eligible in Wildcard candidates
+  const keepOwned = new Set(lockedSet);
+  if (sellPrices) for (const id of sellPrices.keys()) if (!excludedSet.has(id)) keepOwned.add(id);
+  const cands = buildCandidatesByPos(pool, gwIndices, keepOwned, excludedSet);
 
   const hSumMap = new Map();
   for (const pos of POS_ORDER) {
@@ -1324,14 +1362,14 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
     if (seedPlayerId != null) tryAdd(pool.get(seedPlayerId));
 
     for (const pos of POS_ORDER) {
-      const cheap = [...cands[pos]].sort((a, b) => (a.price_t - b.price_t) || (hSumMap.get(b.fpl_id) - hSumMap.get(a.fpl_id)));
+      const cheap = [...cands[pos]].sort((a, b) => (effPrice(a) - effPrice(b)) || (hSumMap.get(b.fpl_id) - hSumMap.get(a.fpl_id)));
       for (const p of cheap) {
         if (posCnt[pos] >= POS_QUOTA[pos]) break;
         tryAdd(p);
       }
     }
     if (sq.length !== 15) return null;
-    let curCost = squadCost(sq, pool);
+    let curCost = squadCost(sq, pool, sellPrices);
     if (curCost > budgetTenths) return null;
 
     for (let iter = 0; iter < 30; iter++) {
@@ -1343,11 +1381,12 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
         const outP = pool.get(outId);
         const outIdx = outP.idx;
         const outClub = outP.club_id;
+        const outPr = effPrice(outP);
         const posList = cands[outP.position];
         for (let j = 0; j < posList.length; j++) {
           const inP = posList[j];
           if (inSq[inP.idx]) continue;
-          const dc = inP.price_t - outP.price_t;
+          const dc = effPrice(inP) - outPr;
           if (curCost + dc > budgetTenths) continue;
           if (inP.club_id !== outClub && cc[inP.club_id] >= 3) continue;
           sqIdx[i] = inP.idx;
@@ -1386,14 +1425,14 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
       sqIdx[i] = p.idx;
       inSq[p.idx] = 1;
       cc[p.club_id]++;
-      curCost += p.price_t;
+      curCost += effPrice(p);
     }
     let curScore = evalHorizonFast(sqIdx, gwIndices, fast, useBench);
 
     const shortCands = {};
     for (const pos of POS_ORDER) {
       const top = cands[pos].slice(0, pos === 'GK' ? 7 : 12);
-      const cheap = [...cands[pos]].sort((a, b) => (a.price_t - b.price_t) || (hSumMap.get(b.fpl_id) - hSumMap.get(a.fpl_id))).slice(0, 4);
+      const cheap = [...cands[pos]].sort((a, b) => (effPrice(a) - effPrice(b)) || (hSumMap.get(b.fpl_id) - hSumMap.get(a.fpl_id))).slice(0, 4);
       const m = new Map();
       for (const p of [...top, ...cheap]) m.set(p.fpl_id, p);
       shortCands[pos] = [...m.values()];
@@ -1409,11 +1448,12 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
           const outP = pool.get(outId);
           const outIdx = outP.idx;
           const outClub = outP.club_id;
+          const outPr = effPrice(outP);
           const posList = cands[outP.position];
           for (let j = 0; j < posList.length; j++) {
             const inP = posList[j];
             if (inSq[inP.idx]) continue;
-            const newCost = curCost - outP.price_t + inP.price_t;
+            const newCost = curCost - outPr + effPrice(inP);
             if (newCost > budgetTenths) continue;
             if (inP.club_id !== outClub && cc[inP.club_id] >= 3) continue;
             sqIdx[i] = inP.idx;
@@ -1444,6 +1484,7 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
         const out1 = pool.get(out1Id);
         const out1Idx = out1.idx;
         const out1Club = out1.club_id;
+        const out1Pr = effPrice(out1);
         const list1 = shortCands[out1.position];
         for (let j = i + 1; j < 15; j++) {
           const out2Id = sq[j];
@@ -1451,12 +1492,14 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
           const out2 = pool.get(out2Id);
           const out2Idx = out2.idx;
           const out2Club = out2.club_id;
+          const out2Pr = effPrice(out2);
           const list2 = shortCands[out2.position];
-          const baseRem = budgetTenths - (curCost - out1.price_t - out2.price_t);
+          const baseRem = budgetTenths - (curCost - out1Pr - out2Pr);
           for (let a = 0; a < list1.length; a++) {
             const in1 = list1[a];
             if (inSq[in1.idx]) continue;
-            if (in1.price_t > baseRem - 38) continue;
+            const in1Pr = effPrice(in1);
+            if (in1Pr > baseRem - 38) continue;
             const t1 = in1.club_id;
             const c1Base = cc[t1] - (out1Club === t1 ? 1 : 0) - (out2Club === t1 ? 1 : 0) + 1;
             if (c1Base > 3) continue;
@@ -1464,7 +1507,7 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
             for (let b = 0; b < list2.length; b++) {
               const in2 = list2[b];
               if (in2.idx === in1.idx || inSq[in2.idx]) continue;
-              const pairCost = in1.price_t + in2.price_t;
+              const pairCost = in1Pr + effPrice(in2);
               if (pairCost > baseRem) continue;
               const t2 = in2.club_id;
               if (t2 === t1) {
@@ -1476,7 +1519,7 @@ function optimizeWildcard(pool, gwIndices, budgetTenths, opts = {}) {
               const ns = evalHorizonFast(sqIdx, gwIndices, fast, useBench);
               if (ns > best2Score) {
                 best2Score = ns;
-                best2 = { i, j, out1, out2, in1, in2, newCost: curCost - out1.price_t - out2.price_t + pairCost };
+                best2 = { i, j, out1, out2, in1, in2, newCost: curCost - out1Pr - out2Pr + pairCost };
               }
             }
             sqIdx[j] = out2Idx;
@@ -1605,6 +1648,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
     return false;
   });
 
+  const sellPrices = normalizeSellPrices(opts.sellPrices);
   const useBench = opts.useBench !== false;
   const maxTotalHits = Number(opts.maxTotalHits ?? 3);
   const maxTotalTransfers = opts.maxTotalTransfers == null ? null : Number(opts.maxTotalTransfers);
@@ -1645,7 +1689,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
   }
 
   // Admissible feasibility check: penalize states that physically cannot satisfy upcoming locks/bans
-  function futureInfeasibilityPen(sq, bank, ftNext, hitsUsedNext, totalUsed, step) {
+  function futureInfeasibilityPen(sq, bank, ftNext, hitsUsedNext, totalUsed, step, soldEver) {
     if (!hasFutureConstraints[step]) return 0;
     const sqSet = new Set(sq);
     let pen = 0;
@@ -1678,11 +1722,11 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           const availOut = sq
             .map(id => pool.get(id))
             .filter(p => p && p.position === pos && !fLocks.has(p.fpl_id))
-            .sort((a, b) => b.price_t - a.price_t);
+            .sort((a, b) => sellPriceOf(pool, b.fpl_id, sellPrices, soldEver) - sellPriceOf(pool, a.fpl_id, sellPrices, soldEver));
           for (let i = 0; i < needArr.length; i++) {
             cashNeed += needArr[i].price_t;
             if (availOut[i]) {
-              cashNeed -= availOut[i].price_t;
+              cashNeed -= sellPriceOf(pool, availOut[i].fpl_id, sellPrices, soldEver);
               usedAsOut.add(availOut[i].fpl_id);
             }
           }
@@ -1694,7 +1738,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
             if (fLocks.has(id) || usedAsOut.has(id)) continue;
             const p = pool.get(id);
             if (!p) continue;
-            const fr = p.price_t - (fast.minPriceByPos[p.position] || 38);
+            const fr = sellPriceOf(pool, id, sellPrices, soldEver) - (fast.minPriceByPos[p.position] || 38);
             if (fr > 0) freeables.push(fr);
           }
           freeables.sort((a, b) => b - a);
@@ -1819,7 +1863,9 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
       }
       const accViol = state.accViol + stepViol;
       const totalUsed = state.transfersUsed + k;
-      const infeasPen = futureInfeasibilityPen(newSq, newBank, ftNext, state.hitsUsed + hits, totalUsed, step);
+      const nextSoldForCheck = k > 0 ? new Set(state.soldEver) : state.soldEver;
+      if (k > 0) for (let m = 0; m < k; m++) nextSoldForCheck.add(moves[m].outId);
+      const infeasPen = futureInfeasibilityPen(newSq, newBank, ftNext, state.hitsUsed + hits, totalUsed, step, nextSoldForCheck);
 
       let addChurn = 0.01 * k;
       for (let m = 0; m < k; m++) {
@@ -1840,8 +1886,6 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
       if (better) {
         const ev = evalWeek(newSq, gi, pool, useBench);
         const accXi = state.accNetXiCap + ev.xiCap - hitPen;
-        const nextSold = k > 0 ? new Set(state.soldEver) : state.soldEver;
-        for (let m = 0; m < k; m++) nextSold.add(moves[m].outId);
         nextMap.set(key, {
           squad: newSq,
           sqIdx: newIdx,
@@ -1854,7 +1898,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           accFlex,
           accViol,
           infeasPen,
-          soldEver: nextSold,
+          soldEver: nextSoldForCheck,
           churnPen: totalChurn,
           priority,
           history: [
@@ -1862,6 +1906,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
             {
               gwIdx: gi,
               squad: newSq,
+              soldOrig: nextSoldForCheck,
               openSlots: [],
               moves,
               hits,
@@ -1908,12 +1953,13 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           const outP = pool.get(outId);
           const outIdx = outP.idx;
           const outClub = outP.club_id;
+          const outSell = sellPriceOf(pool, outId, sellPrices, st.soldEver);
           const outBanBonus = stepBans.has(outId) ? VIOL_PEN : 0;
           const posList = cands[outP.position];
           for (let u = 0; u < posList.length; u++) {
             const inP = posList[u];
             if (inSq[inP.idx] || stepBans.has(inP.fpl_id)) continue;
-            const nb = st.bank + outP.price_t - inP.price_t;
+            const nb = st.bank + outSell - inP.price_t;
             if (nb < 0) continue;
             if (inP.club_id !== outClub && cc[inP.club_id] >= 3) continue;
             const inLockBonus = stepLocks.has(inP.fpl_id) ? VIOL_PEN : 0;
@@ -1961,6 +2007,7 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
           const out1 = pool.get(sq[i]);
           const out1Idx = out1.idx;
           const out1Club = out1.club_id;
+          const out1Sell = sellPriceOf(pool, out1.fpl_id, sellPrices, st.soldEver);
           const fBonus1 = stepBans.has(out1.fpl_id) ? VIOL_PEN : 0;
           const list1 = sc[out1.position];
           for (let b = a + 1; b < outSlots.length; b++) {
@@ -1968,9 +2015,10 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
             const out2 = pool.get(sq[j]);
             const out2Idx = out2.idx;
             const out2Club = out2.club_id;
+            const out2Sell = sellPriceOf(pool, out2.fpl_id, sellPrices, st.soldEver);
             const fBonusOut = fBonus1 + (stepBans.has(out2.fpl_id) ? VIOL_PEN : 0);
             const list2 = sc[out2.position];
-            const avail = st.bank + out1.price_t + out2.price_t;
+            const avail = st.bank + out1Sell + out2Sell;
             for (let u = 0; u < list1.length; u++) {
               const in1 = list1[u];
               if (inSq[in1.idx] || in1.price_t > avail - 38) continue;
@@ -2014,7 +2062,10 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
             const p1 = m1.i < m2.i ? { out: out1, inP: in1 } : { out: pool.get(m2.outId), inP: pool.get(m2.inId) };
             const p2 = m1.i < m2.i ? { out: pool.get(m2.outId), inP: pool.get(m2.inId) } : { out: out1, inP: in1 };
             if (scIds[p1.out.position].has(p1.inP.fpl_id) && scIds[p2.out.position].has(p2.inP.fpl_id)) continue;
-            const nb = st.bank + p1.out.price_t + p2.out.price_t - p1.inP.price_t - p2.inP.price_t;
+            const nb = st.bank
+              + sellPriceOf(pool, p1.out.fpl_id, sellPrices, st.soldEver)
+              + sellPriceOf(pool, p2.out.fpl_id, sellPrices, st.soldEver)
+              - p1.inP.price_t - p2.inP.price_t;
             if (nb < 0) continue;
             const t1 = p1.inP.club_id, t2 = p2.inP.club_id;
             const c1Base = cc[t1] - (p1.out.club_id === t1 ? 1 : 0) - (p2.out.club_id === t1 ? 1 : 0) + 1;
@@ -2095,12 +2146,13 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
               const out3 = pool.get(out3Id);
               const out3Idx = out3.idx;
               const out3Club = out3.club_id;
+              const out3Sell = sellPriceOf(pool, out3Id, sellPrices, st.soldEver);
               const out3Bonus = baseCFix + (stepBans.has(out3Id) ? VIOL_PEN : 0);
               const list3 = sc[out3.position];
               for (let r = 0; r < list3.length; r++) {
                 const in3 = list3[r];
                 if (in3Sq[in3.idx]) continue;
-                const nb = base.nb + out3.price_t - in3.price_t;
+                const nb = base.nb + out3Sell - in3.price_t;
                 if (nb < 0) continue;
                 if (in3.club_id !== out3Club && cc3[in3.club_id] >= 3) continue;
                 const in3Bonus = stepLocks.has(in3.fpl_id) ? VIOL_PEN : 0;
@@ -2169,8 +2221,8 @@ function optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices
   };
 }
 
-function evaluateHoldPlan(pool, initSquad, initBankTenths, initFt, gwIndices, useBench = true) {
-  return evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndices, [], useBench);
+function evaluateHoldPlan(pool, initSquad, initBankTenths, initFt, gwIndices, useBench = true, sellPrices = null) {
+  return evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndices, [], useBench, 4, null, sellPrices);
 }
 '''
 
@@ -2199,6 +2251,9 @@ OPTIMIZER_UI_JS = r'''
     baseSquad: null,
     bankTenths: 0,
     budgetTenths: 1000,
+    purchasePrices: new Map(), // fpl_id -> buy price in tenths
+    sellPrices: new Map(),     // fpl_id -> real FPL selling price in tenths
+    acquiredGw: new Map(),     // fpl_id -> GW acquired
     rules: new Map(),          // fpl_id -> { type: 'lock'|'ban', scope: 'all'|'gw:<N>'|'from:<N>' }
     rulesDirty: false,
     // Multi-week editable ledger + open removed slots per step
@@ -2220,6 +2275,17 @@ OPTIMIZER_UI_JS = r'''
   };
 
   function activeGwIndices() { return Array.from({ length: state.horizon }, (_, i) => i); }
+
+  function wkSellPriceT(wk, fid) {
+    return sellPriceOf(pool, fid, state.sellPrices, wk && wk.soldOrig);
+  }
+
+  function wkPurchasePriceT(wk, fid) {
+    if (state.purchasePrices.has(fid) && !(wk && wk.soldOrig && wk.soldOrig.has(fid))) {
+      return state.purchasePrices.get(fid);
+    }
+    return pool.get(fid)?.price_t || 0;
+  }
 
   function ruleAppliesToGw(rule, gwNum) {
     if (!rule) return false;
@@ -2423,7 +2489,12 @@ OPTIMIZER_UI_JS = r'''
     const m = state.teamMeta;
     if (m) {
       const orTxt = m.overall_rank ? `<span class="sep">·</span><span>OR <b>${Number(m.overall_rank).toLocaleString()}</b></span>` : '';
-      el.innerHTML = `<strong>${esc(m.team_name)}</strong>${orTxt}<span class="sep">·</span><span>ITB <b>£${bank}m</b></span>`;
+      const sellVal = (squadCost(state.baseSquad, pool, state.sellPrices) / 10).toFixed(1);
+      const mktVal = (squadCost(state.baseSquad, pool) / 10).toFixed(1);
+      const valTxt = state.sellPrices.size > 0 && sellVal !== mktVal
+        ? `<span class="sep">·</span><span title="Total sellable squad value (TV £${mktVal}m)">Sell <b>£${sellVal}m</b></span>`
+        : '';
+      el.innerHTML = `<strong>${esc(m.team_name)}</strong>${orTxt}${valTxt}<span class="sep">·</span><span>ITB <b>£${bank}m</b></span>`;
     } else {
       el.innerHTML = `<strong>£100m Template</strong><span class="sep">·</span><span>ITB <b>£${bank}m</b></span>`;
     }
@@ -2432,8 +2503,8 @@ OPTIMIZER_UI_JS = r'''
   function rebuildLedgerPlans(keepActive = true) {
     if (!state.baseSquad) return;
     const gwi = activeGwIndices();
-    const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench);
-    const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut);
+    const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench, state.sellPrices);
+    const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut, state.sellPrices);
     for (let s = 0; s < gwi.length; s++) {
       state.planMoves[s] = custom.cleanMovesByStep[s] || [];
       state.pendingOut[s] = custom.cleanPendingByStep[s] || [];
@@ -2505,13 +2576,14 @@ OPTIMIZER_UI_JS = r'''
     const minP = pool._fast.minPriceByPos;
     let reserve = 0;
     for (const os of (wk.openSlots || [])) reserve += (minP[os.position] || 40);
-    const avail = wk.bankAfter + outP.price_t - reserve;
+    const outSell = wkSellPriceT(wk, outId);
+    const avail = wk.bankAfter + outSell - reserve;
     if (inP.price_t > avail) return { ok: false, reason: `Need £${((inP.price_t - avail) / 10).toFixed(1)}m` };
     const cc = clubCounts(wk.squad, pool);
     if (inP.team_short !== outP.team_short && (cc.get(inP.team_short) || 0) >= 3) {
       return { ok: false, reason: `Max 3 ${inP.team_short}` };
     }
-    return { ok: true, nb: wk.bankAfter + outP.price_t - inP.price_t };
+    return { ok: true, nb: wk.bankAfter + outSell - inP.price_t };
   }
 
   // Remove a player from selected GW -> leaves an empty '+ Add <POS>' slot & frees their budget!
@@ -2561,7 +2633,7 @@ OPTIMIZER_UI_JS = r'''
     if (!state.baseSquad) return false;
     ensureEditableLedger();
     const gwi = activeGwIndices();
-    const curPlan = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut);
+    const curPlan = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut, state.sellPrices);
     const wk = curPlan.weeks[step];
     const inP = pool.get(inId);
 
@@ -2605,7 +2677,7 @@ OPTIMIZER_UI_JS = r'''
     if (!state.baseSquad) return false;
     ensureEditableLedger();
     const gwi = activeGwIndices();
-    const curPlan = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut);
+    const curPlan = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, state.pendingOut, state.sellPrices);
     const wk = curPlan.weeks[step];
     const chk = checkMoveValidity(wk, outId, inId);
     if (!chk.ok) {
@@ -2672,6 +2744,7 @@ OPTIMIZER_UI_JS = r'''
           const wc = optimizeWildcard(pool, gwi, state.budgetTenths, {
             locked: c.wcLocked,
             excluded: c.wcExcluded,
+            sellPrices: state.sellPrices,
             useBench: state.useBench,
           });
           if (!wc) {
@@ -2679,7 +2752,7 @@ OPTIMIZER_UI_JS = r'''
             return;
           }
           const hold = state.baseSquad
-            ? evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench)
+            ? evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench, state.sellPrices)
             : null;
           state.plans = { best: wc, ...(hold ? { hold, custom: state.plans.custom || hold } : {}) };
           state.activePlanKey = 'best';
@@ -2691,22 +2764,24 @@ OPTIMIZER_UI_JS = r'''
           return;
         }
 
-        const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench);
+        const hold = evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench, state.sellPrices);
         const best = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
           lockByStep: c.lockByStep,
           banByStep: c.banByStep,
+          sellPrices: state.sellPrices,
           maxTotalHits: state.maxHits,
           rollBias: state.rollBias,
           maxPerGw: 3,
           useBench: state.useBench,
         });
         seedMovesFromPlan(best);
-        const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench);
+        const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, null, state.sellPrices);
         const plans = { custom, best, hold };
         if (best && best.totalHits > 0 && state.maxHits > 0) {
           const noHit = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
             lockByStep: c.lockByStep,
             banByStep: c.banByStep,
+            sellPrices: state.sellPrices,
             maxTotalHits: 0,
             rollBias: state.rollBias,
             maxPerGw: 3,
@@ -2771,14 +2846,18 @@ OPTIMIZER_UI_JS = r'''
     if (!showKpis) {
       holdStrip.hidden = false;
       kpiStrip.hidden = true;
-      const sqVal = (squadCost(plan.squad, pool) / 10).toFixed(1);
+      const sellVal = (squadCost(plan.squad, pool, state.sellPrices) / 10).toFixed(1);
+      const mktVal = (squadCost(plan.squad, pool) / 10).toFixed(1);
+      const sqLbl = state.sellPrices.size > 0 && sellVal !== mktVal
+        ? `Sell £${sellVal}m (TV £${mktVal}m)`
+        : `Squad £${mktVal}m`;
       holdStrip.innerHTML = `
         <div class="hs-main">
           <span class="hs-label">${h}-GW Total (Hold)</span>
           <span class="hs-val">${plan.totalEff.toFixed(1)} pts</span>
           <span class="hs-sub">${(plan.totalEff / h).toFixed(1)} / GW · ${gwSpan}</span>
         </div>
-        <span class="hs-sub">Squad £${sqVal}m + Bank £${(plan.bankEnd / 10).toFixed(1)}m · Hover any player to remove (×) or drag from All Players</span>
+        <span class="hs-sub">${sqLbl} + Bank £${(plan.bankEnd / 10).toFixed(1)}m · Hover any player to remove (×) or drag from All Players</span>
       `;
     } else {
       holdStrip.hidden = true;
@@ -2918,13 +2997,18 @@ OPTIMIZER_UI_JS = r'''
         isLockedHere ? 'locked' : '',
         isBannedHere ? 'banned' : '',
       ].filter(Boolean).join(' ');
+      const sellP = wkSellPriceT(wk, p.fpl_id) / 10;
+      const buyP = wkPurchasePriceT(wk, p.fpl_id) / 10;
+      const priceTip = state.sellPrices.has(p.fpl_id) && !(wk.soldOrig && wk.soldOrig.has(p.fpl_id))
+        ? `Sell £${sellP.toFixed(1)}m (Buy £${buyP.toFixed(1)}m · Now £${p.price.toFixed(1)}m)`
+        : `£${p.price.toFixed(1)}m`;
       const removeBtn = canEdit
-        ? `<button type="button" class="fh-x" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove ${esc(p.web_name)} (frees £${p.price.toFixed(1)}m)">×</button>`
+        ? `<button type="button" class="fh-x" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove ${esc(p.web_name)} (frees £${sellP.toFixed(1)}m sell)">×</button>`
         : '';
       const undoBtn = (canEdit && isNewIn)
         ? `<button type="button" class="fh-x undo" data-cancel-step="${step}" data-cancel-idx="${newInMoveIdx.get(p.fpl_id)}" title="Cancel incoming transfer">↩</button>`
         : '';
-      return `<div class="${cls}" draggable="${canEdit ? 'true' : 'false'}" data-drop-slot="1" data-fid="${p.fpl_id}" data-pos="${p.position}" data-fotmob="${esc(p.fotmob_id || '')}" data-gw="${gwNum}" title="${esc(p.name)} (${esc(p.team_short)}) · £${p.price.toFixed(1)}m${p.news ? ' · ' + esc(p.news) : ''}">
+      return `<div class="${cls}" draggable="${canEdit ? 'true' : 'false'}" data-drop-slot="1" data-fid="${p.fpl_id}" data-pos="${p.position}" data-fotmob="${esc(p.fotmob_id || '')}" data-gw="${gwNum}" title="${esc(p.name)} (${esc(p.team_short)}) · ${priceTip}${p.news ? ' · ' + esc(p.news) : ''}">
         ${undoBtn}${removeBtn}
         <div class="fh-shirt">${shirtSvg(p.team_short, p.position === 'GK')}${badge}${flag}${ruleBadge}</div>
         <div class="fh-card-plate">
@@ -3006,8 +3090,12 @@ OPTIMIZER_UI_JS = r'''
     syncSeg('topSortSeg', 'sort', state.topSort);
     document.getElementById('btnAffordable').classList.toggle('on', state.topOnlyAffordable);
 
-    const sqCost = squadCost(wk.squad, pool) / 10;
-    document.getElementById('squadValueMeta').innerHTML = `£${sqCost.toFixed(1)}m · ITB <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>`;
+    const sqSell = squadCost(wk.squad, pool, state.sellPrices, wk.soldOrig) / 10;
+    const sqMkt = squadCost(wk.squad, pool) / 10;
+    const sqValHtml = state.sellPrices.size > 0 && Math.abs(sqSell - sqMkt) >= 0.05
+      ? `<span title="Market value £${sqMkt.toFixed(1)}m">Sell £${sqSell.toFixed(1)}m</span>`
+      : `£${sqMkt.toFixed(1)}m`;
+    document.getElementById('squadValueMeta').innerHTML = `${sqValHtml} · ITB <b>£${(wk.bankAfter / 10).toFixed(1)}m</b>`;
 
     if (state.inspectorTab === 'top') {
       renderAllPlayersTable(plan, wk, activeOpen);
@@ -3060,23 +3148,36 @@ OPTIMIZER_UI_JS = r'''
         : `<span class="empty">${gwVal.toFixed(1)}</span>`;
       const lockTitle = lockHere ? `Locked (${ruleScopeLabel(rule.scope)}) — click to unlock` : (lockOther ? `Locked in ${ruleScopeLabel(rule.scope)} — click to also lock GW${gwNum}` : `Lock ${p.web_name} in optimizer`);
       const banTitle = banHere ? `Banned (${ruleScopeLabel(rule.scope)}) — click to unban` : (banOther ? `Banned in ${ruleScopeLabel(rule.scope)} — click to also ban GW${gwNum}` : `Ban ${p.web_name} in optimizer (force sell)`);
+      const sellT = wkSellPriceT(wk, p.fpl_id);
+      const buyT = wkPurchasePriceT(wk, p.fpl_id);
+      const hasOrigPrice = state.sellPrices.has(p.fpl_id) && !(wk.soldOrig && wk.soldOrig.has(p.fpl_id));
+      const sellStr = (sellT / 10).toFixed(1);
+      const buyStr = (buyT / 10).toFixed(1);
+      const nowStr = p.price.toFixed(1);
+      const priceSub = hasOrigPrice && (buyT !== p.price_t || sellT !== p.price_t)
+        ? `<span class="price-sub">B ${buyStr} · N ${nowStr}</span>`
+        : '';
+      const priceTip = hasOrigPrice
+        ? `Sell £${sellStr}m · Buy £${buyStr}m · Now £${nowStr}m`
+        : `Current price £${nowStr}m`;
       const actions = `<div class="act-btns ${lockHere || banHere || isNewIn ? 'has-active' : ''}">
         ${canEdit && isNewIn ? `<button type="button" class="act-btn icon-btn sell-on" data-cancel-step="${step}" data-cancel-idx="${newInMoveIdx.get(p.fpl_id)}" title="Cancel transfer">↩</button>` : ''}
         <button type="button" class="act-btn icon-btn ${lockHere ? 'lock-on' : (lockOther ? 'lock-other' : '')}" data-act="lock" data-fid="${p.fpl_id}" title="${esc(lockTitle)}" aria-label="${esc(lockTitle)}">${LOCK_SVG}</button>
         <button type="button" class="act-btn icon-btn ${banHere ? 'ban-on' : (banOther ? 'ban-other' : '')}" data-act="ban" data-fid="${p.fpl_id}" title="${esc(banTitle)}" aria-label="${esc(banTitle)}">${BAN_SVG}</button>
-        ${canEdit ? `<button type="button" class="act-btn icon-btn" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove player (frees £${p.price.toFixed(1)}m)" aria-label="Remove ${esc(p.web_name)}">×</button>` : ''}
+        ${canEdit ? `<button type="button" class="act-btn icon-btn" data-act="remove-out" data-fid="${p.fpl_id}" title="Remove player (frees £${sellStr}m sell)" aria-label="Remove ${esc(p.web_name)}">×</button>` : ''}
       </div>`;
       const rowCls = lockHere ? 'is-locked' : (banHere ? 'is-banned' : '');
       return `<tr class="${rowCls}" draggable="${canEdit ? 'true' : 'false'}" data-drop-slot="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
         <td><div class="p-cell"><span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
-        <td class="price-col">£${p.price.toFixed(1)}</td>
+        <td class="price-col" title="${esc(priceTip)}">£${sellStr}${priceSub}</td>
         <td>${gwCell}</td>
         <td style="color:var(--gold);font-weight:700;font-family:var(--font-mono)">${hTot.toFixed(1)}</td>
         <td>${actions}</td>
       </tr>`;
     }).join('');
+    const priceHdr = state.sellPrices.size > 0 ? '<th title="FPL selling price (with Buy / Now price below)">Sell £</th>' : '<th>£</th>';
     document.getElementById('squadTable').innerHTML =
-      `<thead><tr><th>GW${gwNum} Squad</th><th>£</th><th class="cur-gw">GW${gwNum} Pts</th><th>${state.horizon}W Pts</th><th>Actions</th></tr></thead><tbody>${openRowsHtml}${rowsHtml}</tbody>`;
+      `<thead><tr><th>GW${gwNum} Squad</th>${priceHdr}<th class="cur-gw">GW${gwNum} Pts</th><th>${state.horizon}W Pts</th><th>Actions</th></tr></thead><tbody>${openRowsHtml}${rowsHtml}</tbody>`;
     document.getElementById('inspectorNote').innerHTML =
       `Click <b>Lock</b> to keep a player, <b>Ban</b> to force-sell them in Optimize, or <b>×</b> to remove them manually. Switch to <b>All Players</b> to lock future targets (e.g. pick GW${GW_LIST[1] || gwNum} &amp; Lock).`;
   }
@@ -3104,7 +3205,7 @@ OPTIMIZER_UI_JS = r'''
         for (const os of openSlots) reserve += (minP[os.position] || 40);
         for (const id of wk.squad) {
           const sp = pool.get(id);
-          if (sp) maxAffByPos[sp.position] = Math.max(maxAffByPos[sp.position], wk.bankAfter + sp.price_t - reserve);
+          if (sp) maxAffByPos[sp.position] = Math.max(maxAffByPos[sp.position], wk.bankAfter + wkSellPriceT(wk, id) - reserve);
         }
       }
     }
@@ -3245,7 +3346,8 @@ OPTIMIZER_UI_JS = r'''
         el.classList.add('drop-dim');
         return;
       }
-      const chk = (inId === outId) ? { ok: true, nb: wk.bankAfter - inP.price_t } : checkFillOpenSlot(wk, outId, inId);
+      const slot = (wk.openSlots || []).find(o => o.outId === outId);
+      const chk = (inId === outId) ? { ok: true, nb: wk.bankAfter - (slot ? slot.price_t : inP.price_t) } : checkFillOpenSlot(wk, outId, inId);
       el.classList.add(chk.ok ? 'drop-valid' : 'drop-invalid');
       if (el.classList.contains('fh-p')) {
         const hint = document.createElement('span');
@@ -3417,8 +3519,29 @@ OPTIMIZER_UI_JS = r'''
 
       state.teamMeta = data;
       state.baseSquad = ids;
+      state.purchasePrices = new Map();
+      state.sellPrices = new Map();
+      state.acquiredGw = new Map();
+      for (const pk of (data.picks || [])) {
+        const fid = Number(pk.fpl_id);
+        const rec = pool.get(fid);
+        if (!rec) continue;
+        if (pk.now_price != null && Number.isFinite(Number(pk.now_price)) && Number(pk.now_price) > 0) {
+          const nowT = Math.round(Number(pk.now_price) * 10);
+          rec.price = nowT / 10;
+          rec.price_t = nowT;
+          pool._fast.priceByIdx[rec.idx] = nowT;
+        }
+        if (pk.purchase_price != null && Number.isFinite(Number(pk.purchase_price))) {
+          state.purchasePrices.set(fid, Math.round(Number(pk.purchase_price) * 10));
+        }
+        if (pk.selling_price != null && Number.isFinite(Number(pk.selling_price))) {
+          state.sellPrices.set(fid, Math.round(Number(pk.selling_price) * 10));
+        }
+        if (pk.acquired_gw != null) state.acquiredGw.set(fid, Number(pk.acquired_gw));
+      }
       state.bankTenths = Math.max(0, Math.round(Number(data.bank || 0) * 10));
-      state.budgetTenths = squadCost(ids, pool) + state.bankTenths;
+      state.budgetTenths = squadCost(ids, pool, state.sellPrices) + state.bankTenths;
       state.ft = Math.max(0, Math.min(5, Number(data.estimated_ft || 1)));
       state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
       state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
@@ -3433,7 +3556,9 @@ OPTIMIZER_UI_JS = r'''
       document.getElementById('budgetInput').value = (state.budgetTenths / 10).toFixed(1);
       try { localStorage.setItem('fpl_team_id', id); } catch {}
 
-      setStatus(`Loaded <b>${esc(data.team_name)}</b> (GW${data.picks_gw} picks · ${state.ft} FT · £${(state.bankTenths / 10).toFixed(1)}m bank).`, 'ok');
+      const sellSum = (squadCost(ids, pool, state.sellPrices) / 10).toFixed(1);
+      const priceNote = state.sellPrices.size > 0 ? ` · Sell value £${sellSum}m` : '';
+      setStatus(`Loaded <b>${esc(data.team_name)}</b> (GW${data.picks_gw} picks · ${state.ft} FT · £${(state.bankTenths / 10).toFixed(1)}m bank${priceNote}).`, 'ok');
       rebuildLedgerPlans(false);
     } catch (err) {
       setStatus(esc(err.message || 'Could not load team.'), 'err');
@@ -3469,9 +3594,11 @@ OPTIMIZER_UI_JS = r'''
       .sort((a, b) => (Number(!a.chk.ok) - Number(!b.chk.ok)) || (b.delta - a.delta));
 
     document.getElementById('swapList').innerHTML = slots.map(({ p, outRem, delta, chk }) => {
+      const sellP = (wkSellPriceT(wk, p.fpl_id) / 10).toFixed(1);
+      const prTxt = sellP !== p.price.toFixed(1) ? `Sell £${sellP}m (Now £${p.price.toFixed(1)}m)` : `£${sellP}m`;
       const reason = chk.ok ? `ITB after: £${(chk.nb / 10).toFixed(1)}m` : chk.reason;
       return `<button type="button" class="swap-item" data-out="${p.fpl_id}" data-in="${inP.fpl_id}" ${chk.ok ? '' : 'disabled'}>
-        <div><b>Sell ${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · £${p.price.toFixed(1)}m · ${outRem.toFixed(1)} pts · ${esc(reason)}</span></div>
+        <div><b>Sell ${esc(p.web_name)}</b> <span class="meta">${esc(p.team_short)} · ${prTxt} · ${outRem.toFixed(1)} pts · ${esc(reason)}</span></div>
         <div class="pts">${delta >= 0 ? '+' : ''}${delta.toFixed(1)}<span class="delta ${delta >= 0 ? 'pos' : 'neg'}">${remLbl} Δ</span></div>
       </button>`;
     }).join('');
@@ -3492,6 +3619,9 @@ OPTIMIZER_UI_JS = r'''
         if (!wc) return;
         state.teamMeta = null;
         state.baseSquad = [...wc.squad];
+        state.purchasePrices = new Map();
+        state.sellPrices = new Map();
+        state.acquiredGw = new Map();
         state.bankTenths = 1000 - wc.cost;
         state.budgetTenths = 1000;
         state.ft = 1;
