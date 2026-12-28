@@ -128,6 +128,9 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="topSortPriceBtn"' in text
     assert 'id="btnAffordable"' in text
     assert 'id="slotBanner"' in text
+    assert '.table-wrap table{width:100%;min-width:1120px' in text
+    assert '.squad-tbl{width:100%;min-width:0' in text
+    assert '.is-owned' in text
     assert '[hidden]{display:none!important}' in text
     assert not re.findall(r"__[A-Z0-9_]+__", text)
 

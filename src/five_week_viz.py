@@ -455,21 +455,21 @@ body{
   overflow:auto;border:1px solid var(--border);border-radius:var(--radius-lg);
   background:var(--surface);max-height:74vh;box-shadow:var(--shadow-card);
 }
-table{width:100%;min-width:1120px;border-collapse:separate;border-spacing:0}
-th{
+.table-wrap table{width:100%;min-width:1120px;border-collapse:separate;border-spacing:0}
+.table-wrap th{
   position:sticky;top:0;z-index:3;background:var(--surface-2);color:var(--ink-3);
   text-align:left;font:700 10.5px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.08em;
   border-bottom:1px solid var(--border-strong);padding:0;
 }
-th button{all:unset;box-sizing:border-box;cursor:pointer;width:100%;padding:14px 16px;transition:color .12s}
-th button:hover{color:var(--ink)}
-th.sorted button{color:var(--accent)}
-td{padding:13px 16px;border-bottom:1px solid var(--border);vertical-align:middle}
-tbody tr:last-child td{border-bottom:0}
-tbody tr:hover td{background:var(--surface-hover)}
-th:first-child,td:first-child{position:sticky;left:0;z-index:2;background:var(--surface);border-right:1px solid var(--border)}
-th:first-child{z-index:4;background:var(--surface-2)}
-tbody tr:hover td:first-child{background:var(--surface-hover)}
+.table-wrap th button{all:unset;box-sizing:border-box;cursor:pointer;width:100%;padding:14px 16px;transition:color .12s}
+.table-wrap th button:hover{color:var(--ink)}
+.table-wrap th.sorted button{color:var(--accent)}
+.table-wrap td{padding:13px 16px;border-bottom:1px solid var(--border);vertical-align:middle}
+.table-wrap tbody tr:last-child td{border-bottom:0}
+.table-wrap tbody tr:hover td{background:var(--surface-hover)}
+.table-wrap th:first-child,.table-wrap td:first-child{position:sticky;left:0;z-index:2;background:var(--surface);border-right:1px solid var(--border)}
+.table-wrap th:first-child{z-index:4;background:var(--surface-2)}
+.table-wrap tbody tr:hover td:first-child{background:var(--surface-hover)}
 .player{display:flex;align-items:center;gap:12px;min-width:210px}
 .pos{
   display:grid;place-items:center;width:36px;height:24px;border-radius:6px;

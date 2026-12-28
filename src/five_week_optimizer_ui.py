@@ -429,40 +429,46 @@ OPTIMIZER_CSS = r'''
 .toggle-pill.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent)}
 
 .squad-table-wrap{
-  overflow-y:auto;max-height:600px;border:1px solid var(--border);
+  overflow-y:auto;overflow-x:auto;max-height:600px;border:1px solid var(--border);
   border-radius:12px;background:var(--surface);
 }
-.squad-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.squad-tbl{width:100%;min-width:0;border-collapse:collapse;font-size:12.5px}
 .squad-tbl th{
   position:sticky;top:0;z-index:2;background:var(--surface-2);color:var(--ink-3);
-  font:700 10px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.08em;
-  padding:11px 10px;border-bottom:1px solid var(--border-strong);text-align:right;
+  font:700 10px/1 var(--font-sans);text-transform:uppercase;letter-spacing:.07em;
+  padding:11px 8px;border-bottom:1px solid var(--border-strong);text-align:right;
   white-space:nowrap;
 }
-.squad-tbl th:first-child{text-align:left;padding-left:13px}
+.squad-tbl th:first-child{text-align:left;padding-left:12px}
+.squad-tbl th:last-child{padding-right:12px}
 .squad-tbl th.cur-gw{color:var(--accent)}
 .squad-tbl th button.th-sort{
   all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:3px;
 }
 .squad-tbl th button.th-sort:hover{color:var(--ink)}
 .squad-tbl td{
-  padding:10px 10px;border-bottom:1px solid var(--border);text-align:right;
-  font-variant-numeric:tabular-nums;vertical-align:middle;
+  padding:10px 8px;border-bottom:1px solid var(--border);text-align:right;
+  font-variant-numeric:tabular-nums;vertical-align:middle;white-space:nowrap;
 }
-.squad-tbl td:first-child{text-align:left;padding-left:13px}
+.squad-tbl td:first-child{text-align:left;padding-left:12px;white-space:normal}
+.squad-tbl td:last-child{padding-right:12px}
 .squad-tbl tbody tr:last-child td{border-bottom:0}
 .squad-tbl tbody tr:hover td{background:var(--surface-hover)}
+.squad-tbl tbody tr.is-owned td{background:var(--accent-soft)}
+.squad-tbl tbody tr.is-owned td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+.squad-tbl tbody tr.is-owned:hover td{background:rgba(15,110,67,.15)}
 .squad-tbl tbody tr[draggable="true"]{cursor:grab}
 .squad-tbl tbody tr[draggable="true"]:active{cursor:grabbing}
 .squad-tbl tbody tr.drop-valid td{background:var(--accent-soft)}
 .squad-tbl tbody tr.drop-over td{background:rgba(15,110,67,.22);outline:1px solid var(--accent)}
 .squad-tbl tbody tr.drop-dim{opacity:.4}
 .squad-tbl tbody tr.open-row td{background:var(--gold-bg)}
-.squad-tbl .p-cell{display:flex;align-items:center;gap:8px}
+.squad-tbl .p-cell{display:flex;align-items:center;gap:8px;min-width:0}
+.p-cell>div{min-width:0}
 .drag-grip{color:var(--ink-3);font-size:13px;letter-spacing:-2px;user-select:none;opacity:.65}
 .squad-tbl tbody tr:hover .drag-grip{opacity:1;color:var(--accent)}
-.p-name-main{font-weight:700;color:var(--ink);font-size:13px;line-height:1.25}
-.p-name-sub{font-size:11px;color:var(--ink-3);margin-top:1px;font-family:var(--font-mono)}
+.p-name-main{font-weight:700;color:var(--ink);font-size:13px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:155px}
+.p-name-sub{font-size:11px;color:var(--ink-3);margin-top:1px;font-family:var(--font-mono);white-space:nowrap}
 .price-col{font-family:var(--font-mono);color:var(--ink-2);font-weight:600;font-size:12px}
 .pos-tag{
   display:inline-grid;place-items:center;width:30px;height:20px;border-radius:5px;
@@ -2660,7 +2666,7 @@ OPTIMIZER_UI_JS = r'''
         : `<span class="empty">${gwPts.toFixed(1)}</span>`;
       const valSub = state.topSort === 'value' ? `<div class="p-name-sub">${val.toFixed(2)}/£</div>` : '';
 
-      return `<tr draggable="${canDrag ? 'true' : 'false'}" data-drag-top="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
+      return `<tr class="${inWk ? 'is-owned' : ''}" draggable="${canDrag ? 'true' : 'false'}" data-drag-top="1" data-fid="${p.fpl_id}" data-pos="${p.position}">
         <td><div class="p-cell">${canDrag ? '<span class="drag-grip" title="Drag onto pitch">⋮⋮</span>' : ''}<span class="pos-tag ${p.position}">${p.position}</span><div><div class="p-name-main">${esc(p.web_name)}</div><div class="p-name-sub">${esc(p.team_short)} · ${esc(shortFixture(p.fixtures[wk.gwIdx]))}</div></div></div></td>
         <td class="price-col">£${p.price.toFixed(1)}</td>
         <td>${gwCell}</td>
