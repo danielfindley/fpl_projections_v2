@@ -83,6 +83,14 @@ def test_distribution_page_has_four_tabs_with_free_hit_pitch(tmp_path):
     assert 'Causal Penalty Allocation' in html
     assert '<!--__' not in html and '/*__ARCH' not in html and 'side-col' not in html
 
+    # Guardrail: production reports (metrics + gameweek) must fail loudly if free_hit is omitted.
+    import pytest
+    with pytest.raises(ValueError, match="free_hit squad is required"):
+        generate_distribution_html(
+            frame, sims, output_path=output, gameweek=13,
+            metrics={'sections': []}, predictions_per_fixture=frame,
+        )
+
 
 def test_architecture_tab_specs_stay_in_sync_with_neural_constants():
     from src.models import neural as n

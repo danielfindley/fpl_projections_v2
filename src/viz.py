@@ -800,6 +800,7 @@ def generate_distribution_html(
     squad=None,
     last_gw_review=None,
     free_hit=None,
+    allow_missing_free_hit=False,
 ):
     """Generate a self-contained responsive HTML file with five tabs.
 
@@ -812,6 +813,18 @@ def generate_distribution_html(
     end-to-end odds/reconciliation/simulation pipeline diagram.
     ``squad`` is accepted for archived callers but is not rendered.
     """
+    if (
+        metrics is not None
+        and gameweek is not None
+        and not allow_missing_free_hit
+        and (free_hit is None or len(free_hit) == 0)
+    ):
+        raise ValueError(
+            f"free_hit squad is required for production GW{gameweek} reports "
+            "(when metrics and gameweek are provided). Compute it via "
+            "pick_free_hit(export_df, gameweek) and pass free_hit=..., or "
+            "explicitly pass allow_missing_free_hit=True."
+        )
     from .viz_architecture import (
         ARCHITECTURE_CSS,
         ARCHITECTURE_JS,
