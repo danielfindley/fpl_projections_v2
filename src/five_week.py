@@ -503,7 +503,7 @@ class FiveWeekForecaster:
         future = p._predict_player_components(future, p.models)
         if hasattr(p, "_reconcile_attack_rates"):
             future = p._reconcile_attack_rates(
-                future, p.models, verbose=False, allow_market_fallback=(horizon == 1),
+                future, p.models, verbose=False, allow_market_fallback=True,
             )
         if horizon == 1:
             atgs_for_gw = getattr(p, "last_atgs_odds", None)

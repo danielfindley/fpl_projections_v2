@@ -475,6 +475,19 @@ def fetch_live_odds(
             if verbose:
                 print(f"  WARNING: football-data.co.uk live fixtures fetch failed ({type(exc).__name__}: {exc})")
 
+    all_upcoming = solved.copy()
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    scraped_iso = datetime.now().isoformat(timespec="seconds")
+    if snapshot and not all_upcoming.empty:
+        out_dir = Path(data_dir) / "odds"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        up_path = out_dir / f"upcoming_{ts}.csv"
+        up_snap = all_upcoming.copy()
+        up_snap.insert(0, "scraped_at", scraped_iso)
+        up_snap.to_csv(up_path, index=False)
+        if verbose:
+            print(f"  Upcoming odds snapshot: {len(up_snap)} fixtures -> {up_path}")
+
     if fixtures is not None and len(fixtures) and not solved.empty:
         # Filter to target-GW matchups when fixture list is supplied.
         target_pairs = {
@@ -494,11 +507,10 @@ def fetch_live_odds(
     if snapshot and not solved.empty and gameweek is not None:
         out_dir = Path(data_dir) / "odds"
         out_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         snap_path = out_dir / f"gw{gameweek}_{ts}.csv"
         snap = solved.copy()
         snap.insert(0, "gameweek", int(gameweek))
-        snap.insert(1, "scraped_at", datetime.now().isoformat(timespec="seconds"))
+        snap.insert(1, "scraped_at", scraped_iso)
         snap.to_csv(snap_path, index=False)
         if verbose:
             print(f"  Odds snapshot: {len(snap)} fixtures -> {snap_path}")
@@ -992,6 +1004,60 @@ def load_latest_odds_snapshot(
         except Exception:
             continue
     return pd.DataFrame()
+
+
+def load_latest_upcoming_odds(
+    season: str,
+    data_dir: str | Path = "data",
+    fallback_gameweek: int | None = None,
+) -> pd.DataFrame:
+    """Return the latest multi-GW ``data/odds/upcoming_*.csv`` snapshot for ``season``.
+
+    When ``fallback_gameweek`` is provided and a newer ``gw{N}_*.csv`` snapshot
+    exists (or no ``upcoming_*.csv`` exists yet), overlays those GW+1 fixtures
+    by ``(season, home_norm, away_norm)`` so GW+1 always uses the freshest odds
+    while retaining all available GW+2+ lines for the 5-week forecast.
+    """
+    odds_dir = Path(data_dir) / "odds"
+    upcoming = pd.DataFrame()
+    if odds_dir.exists():
+        for path in sorted(odds_dir.glob("upcoming_*.csv"), reverse=True):
+            try:
+                df = pd.read_csv(path)
+                if not df.empty and ("season" not in df.columns or df["season"].astype(str).eq(str(season)).any()):
+                    upcoming = (
+                        df[df["season"].astype(str).eq(str(season))].reset_index(drop=True)
+                        if "season" in df.columns
+                        else df
+                    )
+                    break
+            except Exception:
+                continue
+
+    if fallback_gameweek is None:
+        return upcoming
+
+    gw_snap = load_latest_odds_snapshot(fallback_gameweek, season, data_dir=data_dir)
+    if upcoming.empty:
+        return gw_snap
+    if gw_snap.empty:
+        return upcoming
+
+    # If the GW+1 snapshot is newer than the upcoming snapshot, overlay its matchups.
+    up_ts = str(upcoming["scraped_at"].iloc[0]) if "scraped_at" in upcoming.columns and len(upcoming) else ""
+    gw_ts = str(gw_snap["scraped_at"].iloc[0]) if "scraped_at" in gw_snap.columns and len(gw_snap) else ""
+    if gw_ts > up_ts:
+        key_cols = ["season", "home_norm", "away_norm"]
+        gw_keys = set(zip(gw_snap["season"].astype(str), gw_snap["home_norm"].astype(str), gw_snap["away_norm"].astype(str)))
+        keep_up = [
+            (str(s), str(h), str(a)) not in gw_keys
+            for s, h, a in zip(upcoming["season"], upcoming["home_norm"], upcoming["away_norm"])
+        ]
+        common_cols = [c for c in upcoming.columns if c in gw_snap.columns]
+        merged = pd.concat([gw_snap[common_cols], upcoming.loc[keep_up, common_cols]], ignore_index=True)
+        return merged.drop_duplicates(subset=key_cols, keep="first").reset_index(drop=True)
+
+    return upcoming
 
 
 def parse_atgs_event_payload(payload: dict, season: str = "2026/2027") -> pd.DataFrame:

@@ -615,3 +615,90 @@ def test_sync_gw1_from_weekly_run_aligns_xpts_and_recomputes_totals(tmp_path):
     assert p["total"]["mean"] == p["five_week_total"]
     assert p["average"]["mean"] == pytest.approx(p["five_week_total"] / 3, abs=1e-2)
 
+
+def test_upcoming_odds_snapshot_saves_multi_gw_and_overlays_fresher_gw1(tmp_path):
+    from unittest.mock import MagicMock, patch
+    from src.odds import (
+        attach_market_odds,
+        blend_with_market,
+        fetch_live_odds,
+        load_latest_upcoming_odds,
+    )
+
+    api_events = [
+        {
+            "home_team": "Arsenal",
+            "away_team": "Fulham",
+            "commence_time": "2026-12-30T19:30:00Z",
+            "bookmakers": [{
+                "key": "pinnacle",
+                "markets": [
+                    {"key": "h2h", "outcomes": [
+                        {"name": "Arsenal", "price": 1.45},
+                        {"name": "Draw", "price": 4.50},
+                        {"name": "Fulham", "price": 7.50},
+                    ]},
+                    {"key": "totals", "outcomes": [
+                        {"name": "Over", "point": 2.5, "price": 1.75},
+                        {"name": "Under", "point": 2.5, "price": 2.15},
+                    ]},
+                ],
+            }],
+        },
+        {
+            "home_team": "Liverpool",
+            "away_team": "Coventry City",
+            "commence_time": "2027-01-02T15:00:00Z",
+            "bookmakers": [{
+                "key": "pinnacle",
+                "markets": [
+                    {"key": "h2h", "outcomes": [
+                        {"name": "Liverpool", "price": 1.25},
+                        {"name": "Draw", "price": 6.20},
+                        {"name": "Coventry City", "price": 11.0},
+                    ]},
+                    {"key": "totals", "outcomes": [
+                        {"name": "Over", "point": 2.5, "price": 1.50},
+                        {"name": "Under", "point": 2.5, "price": 2.60},
+                    ]},
+                ],
+            }],
+        },
+    ]
+    fake_resp = MagicMock()
+    fake_resp.json.return_value = api_events
+    fake_resp.headers = {"x-requests-remaining": "377"}
+    fake_resp.raise_for_status.return_value = None
+
+    gw18_fixtures = pd.DataFrame([{"home_team": "Arsenal", "away_team": "Fulham"}])
+    with patch("requests.get", return_value=fake_resp):
+        gw18_only = fetch_live_odds(
+            fixtures=gw18_fixtures, gameweek=18, season="2026/2027",
+            data_dir=tmp_path, api_key="test-key", snapshot=True, verbose=False,
+        )
+
+    # Target-GW return is still filtered to GW18 (1 match), while upcoming_*.csv preserves BOTH GW18 & GW19!
+    assert len(gw18_only) == 1
+    assert len(list((tmp_path / "odds").glob("upcoming_*.csv"))) == 1
+    assert len(list((tmp_path / "odds").glob("gw18_*.csv"))) == 1
+
+    upcoming = load_latest_upcoming_odds("2026/2027", data_dir=tmp_path, fallback_gameweek=18)
+    assert len(upcoming) == 2
+    assert set(upcoming["home_norm"]) == {"arsenal", "liverpool"}
+
+    # Attaching multi-GW odds matches GW18 & GW19 and leaves GW20 (unposted) NaN -> pure model
+    team_rows = pd.DataFrame([
+        {"season": "2026/2027", "team": "Arsenal", "opponent": "Fulham", "is_home": 1},
+        {"season": "2026/2027", "team": "Liverpool", "opponent": "Coventry City", "is_home": 1},
+        {"season": "2026/2027", "team": "Chelsea", "opponent": "Everton", "is_home": 1},
+    ])
+    attached = attach_market_odds(team_rows, upcoming)
+    assert np.isfinite(attached["mkt_goals_against"].iloc[0])
+    assert np.isfinite(attached["mkt_goals_against"].iloc[1])
+    assert np.isnan(attached["mkt_goals_against"].iloc[2])
+    blended = blend_with_market(np.array([1.2, 1.2, 1.2]), attached["mkt_goals_against"].to_numpy(), weight=0.65)
+    assert blended[0] != pytest.approx(1.2)
+    assert blended[1] != pytest.approx(1.2)
+    assert blended[2] == pytest.approx(1.2)
+
+

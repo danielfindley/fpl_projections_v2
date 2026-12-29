@@ -31,7 +31,7 @@ from src.five_week import (
     current_durability,
 )
 from src.five_week_viz import build_report_payload, render_five_week_html, sync_gw1_from_weekly_run
-from src.odds import load_latest_atgs_snapshot, load_latest_odds_snapshot
+from src.odds import fetch_live_odds, load_latest_atgs_snapshot, load_latest_upcoming_odds
 from src.pipeline import FPLPipeline
 
 
@@ -146,6 +146,8 @@ def _json_default(value):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n-sims", type=int, default=5000)
+    parser.add_argument("--refresh-odds", action="store_true",
+                        help="Fetch fresh multi-GW upcoming match odds via The Odds API before forecasting")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
     verbose = not args.quiet
@@ -197,14 +199,26 @@ def main() -> int:
     else:
         print(f"GW{gameweeks[0]} lineups: no snapshot saved; minutes model only")
 
-    # Same for the GW+1 match odds & ATGS player odds the weekly deploy blended in.
-    odds = load_latest_odds_snapshot(gameweeks[0], season, data_dir=ROOT / "data")
+    # Load multi-GW upcoming match odds (blending at market_odds_weight=0.65 for
+    # every future GW whose fixtures have posted lines — typically GW+1 & GW+2).
+    if args.refresh_odds:
+        odds = fetch_live_odds(
+            fixtures=None, gameweek=None, season=season,
+            data_dir=ROOT / "data", snapshot=True, verbose=verbose,
+        )
+    else:
+        odds = load_latest_upcoming_odds(
+            season, data_dir=ROOT / "data", fallback_gameweek=gameweeks[0],
+        )
     if not odds.empty:
         pipeline.last_odds = odds
-        pipeline._last_odds_gameweek = gameweeks[0]
-        print(f"GW{gameweeks[0]} odds: {len(odds)} fixtures from snapshot")
+        pipeline._last_odds_gameweek = None
+        print(
+            f"Upcoming match odds: {len(odds)} fixtures "
+            f"(w={pipeline.market_odds_weight:.2f} wherever available across GW{gameweeks[0]}-GW{gameweeks[-1]})"
+        )
     else:
-        print(f"GW{gameweeks[0]} odds: no snapshot saved; pure stats")
+        print(f"Upcoming match odds: no snapshot saved; pure stats")
 
     atgs = load_latest_atgs_snapshot(gameweeks[0], season, data_dir=ROOT / "data")
     if not atgs.empty:
