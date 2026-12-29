@@ -123,6 +123,9 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="btnApplyPlan"' not in text
     assert 'id="btnCancelAll"' in text
     assert 'id="rollBiasSeg"' in text
+    assert 'id="chipWeekSeg"' in text
+    assert 'data-mode="freehit"' in text
+    assert 'id="drawerBudgetInput"' in text
     assert 'id="constraintsBar"' in text
     assert 'id="inspectorTabs"' in text
     assert 'id="itabTop"' in text
@@ -151,7 +154,7 @@ new vm.Script(fullScript);
 
 const s0 = fullScript.indexOf('const FORMATIONS =');
 const s1 = fullScript.indexOf('// === My Team & 1-5 Week Optimizer UI Controller ===');
-const solverCode = fullScript.slice(s0, s1) + '\nmodule.exports = { buildPlayerPool, evalWeek, evalWeekFast, optimizeWildcard, optimizeTransferPlan, evaluateHoldPlan, evaluateTransferLedger, squadCost };';
+const solverCode = fullScript.slice(s0, s1) + '\nmodule.exports = { buildPlayerPool, evalWeek, evalWeekFast, optimizeWildcard, optimizeWithWildcard, optimizeWithFreeHit, optimizeTransferPlan, evaluateHoldPlan, evaluateTransferLedger, squadCost };';
 const mod = { exports: {} };
 new vm.Script(solverCode).runInNewContext({ module: mod, exports: mod.exports, console, performance });
 const S = mod.exports;
@@ -346,7 +349,70 @@ const wcSell = S.optimizeWildcard(pool, gwi5, 960, { locked: [36], sellPrices: s
 if (!wcSell || !wcSell.squad.includes(36) || wcSell.cost > 960) {
   throw new Error('Wildcard with sellPrices failed');
 }
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length, spBank: spOpt.bankEnd }));
+
+// 11. Separate Wildcard mode (GW1 & GW2) with pre/post-WC transfers, FT preservation, & wcHold comparison
+const wc0 = S.optimizeWithWildcard(pool, initSq, 50, 2, gwi5, { wcStep: 0, sellPrices: sellMap, maxTotalHits: 1, useBench: true });
+if (!wc0 || !wc0.chip || wc0.chip.type !== 'wildcard' || wc0.chip.step !== 0) {
+  throw new Error('optimizeWithWildcard(wcStep=0) failed');
+}
+if (wc0.weeks[0].chip !== 'wildcard' || wc0.weeks[0].ftAfter !== 2) {
+  throw new Error('Wildcard must preserve banked FTs (expected 2, got ' + wc0.weeks[0].ftAfter + ')');
+}
+if (!wc0.wcHoldPlan || wc0.totalEff < wc0.wcHoldPlan.totalEff - 1e-6) {
+  throw new Error('WC with post-WC transfers should be >= WC Hold Only');
+}
+for (const wk of wc0.weeks) {
+  checkSquad(wk.squad, null);
+  if (wk.bankAfter < 0) throw new Error('Negative bank in wc0');
+}
+const wc1 = S.optimizeWithWildcard(pool, initSq, 50, 2, gwi5, { wcStep: 1, sellPrices: sellMap, maxTotalHits: 1, useBench: true });
+if (!wc1 || !wc1.chip || wc1.chip.type !== 'wildcard' || wc1.chip.step !== 1 || wc1.weeks[1].chip !== 'wildcard') {
+  throw new Error('optimizeWithWildcard(wcStep=1) failed');
+}
+const wc1Moves = wc1.weeks.map(w => w.moves.map(m => ({ outId: m.outId, inId: m.inId })));
+const wc1Chk = S.evaluateTransferLedger(pool, initSq, 50, 2, gwi5, wc1Moves, true, 4, null, sellMap, wc1.chip);
+if (wc1.bankEnd !== wc1Chk.bankEnd || Math.abs(wc1.totalEff - wc1Chk.totalEff) > 1e-6) {
+  throw new Error('WC GW2 ledger parity failed');
+}
+
+// 12. Separate Free Hit mode (GW1 & GW2): 1-GW optimal squad, reverts next GW, preserves FTs!
+const fh0 = S.optimizeWithFreeHit(pool, initSq, 50, 2, gwi5, { fhStep: 0, sellPrices: sellMap, maxTotalHits: 1, useBench: true });
+if (!fh0 || !fh0.chip || fh0.chip.type !== 'freehit' || fh0.chip.step !== 0 || fh0.weeks[0].chip !== 'freehit') {
+  throw new Error('optimizeWithFreeHit(fhStep=0) failed');
+}
+if (fh0.weeks[0].ftAfter !== 2) throw new Error('FH GW1 must preserve 2 FT, got ' + fh0.weeks[0].ftAfter);
+// GW2 after GW1 FH must be derived from initSq (NOT the GW1 FH squad)
+const fh0Gw2DiffFromInit = fh0.weeks[1].squad.filter(id => !initSq.includes(id)).length;
+if (fh0Gw2DiffFromInit !== fh0.weeks[1].moves.length) {
+  throw new Error('FH GW1 did not revert to initSq in GW2: diff=' + fh0Gw2DiffFromInit + ' moves=' + fh0.weeks[1].moves.length);
+}
+const fh1 = S.optimizeWithFreeHit(pool, initSq, 50, 2, gwi5, { fhStep: 1, sellPrices: sellMap, maxTotalHits: 0, useBench: true });
+if (!fh1 || !fh1.chip || fh1.chip.type !== 'freehit' || fh1.chip.step !== 1 || fh1.weeks[1].chip !== 'freehit') {
+  throw new Error('optimizeWithFreeHit(fhStep=1) failed');
+}
+// GW2 FH preserves FT from end of GW1 without adding +1
+if (fh1.weeks[1].ftAfter !== fh1.weeks[0].ftAfter) {
+  throw new Error('FH GW2 changed FT count: ' + fh1.weeks[0].ftAfter + ' -> ' + fh1.weeks[1].ftAfter);
+}
+// GW3 after GW2 FH must revert to GW1 squad + GW3 moves ONLY!
+const gw1Sq = fh1.weeks[0].squad;
+const gw3DiffFromGw1 = fh1.weeks[2].squad.filter(id => !gw1Sq.includes(id)).length;
+if (gw3DiffFromGw1 !== fh1.weeks[2].moves.length) {
+  throw new Error('FH GW2 did not revert to GW1 squad in GW3: diff=' + gw3DiffFromGw1 + ' moves=' + fh1.weeks[2].moves.length);
+}
+const fh1Moves = fh1.weeks.map(w => w.moves.map(m => ({ outId: m.outId, inId: m.inId })));
+const fh1Chk = S.evaluateTransferLedger(pool, initSq, 50, 2, gwi5, fh1Moves, true, 4, null, sellMap, fh1.chip);
+if (fh1.bankEnd !== fh1Chk.bankEnd || Math.abs(fh1.totalEff - fh1Chk.totalEff) > 1e-6) {
+  throw new Error('FH GW2 ledger parity failed');
+}
+// Guest Free Hit for GW3 (step 2) without a loaded squad
+const fhGuest = S.optimizeWithFreeHit(pool, null, 0, 1, [2], { fhStep: 0, budgetTenths: 1000, useBench: true });
+if (!fhGuest || fhGuest.weeks.length !== 1 || fhGuest.weeks[0].gwIdx !== 2 || fhGuest.chip.type !== 'freehit') {
+  throw new Error('Guest Free Hit failed');
+}
+checkSquad(fhGuest.squad, 1000);
+
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, wc0Eff: wc0.totalEff, wc1Eff: wc1.totalEff, fh0Eff: fh0.totalEff, fh1Eff: fh1.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length, spBank: spOpt.bankEnd }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],

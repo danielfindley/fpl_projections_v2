@@ -553,3 +553,65 @@ def test_lineup_matcher_drops_non_target_fixtures():
     # Fixture 0 (stale Brentford vs Everton) must be dropped; fixtures 1 & 2 kept.
     assert set(out['fixture']) == {1, 2}
     assert out['matched_name'].tolist() == ['Bryan Mbeumo', 'Jordan Pickford']
+
+
+def test_sync_gw1_from_weekly_run_aligns_xpts_and_recomputes_totals(tmp_path):
+    import json
+    from src.five_week_viz import sync_gw1_from_weekly_run
+
+    forecasts = {}
+    for gw in (18, 19, 20):
+        frame = pd.DataFrame([{
+            "player_id": 101,
+            "player_name": "Erling Haaland",
+            "team": "Manchester City",
+            "fpl_position": "FWD",
+            "opponent": "Everton",
+            "is_home": 0,
+            "pred_appear_prob": 0.95,
+            "pred_minutes_uncond": 80.0,
+            "pred_minutes": 84.0,
+            "pred_exp_goals": 0.50,
+            "pred_exp_assists": 0.10,
+            "pred_cs_prob": 0.40,
+            "role_prob_0": 0.05,
+            "role_prob_1": 0.05,
+            "role_prob_2": 0.15,
+            "role_prob_3": 0.75,
+        }])
+        forecasts[gw] = WeekForecast(frame, {0: np.array([2.0, 2.0, 6.0, 10.0], dtype=float)})
+    payload = build_report_payload(forecasts, "2026/2027", {"selected": "durability"})
+    assert payload["players"][0]["weeks"]["18"]["xpts"] == 5.0
+    assert payload["players"][0]["five_week_total"] == 15.0
+
+    # Create a canonical GW18 weekly run where ATGS boosted Haaland to 5.82 xPts
+    run_dir = tmp_path / "gw18_run"
+    sim_dir = run_dir / "simulations"
+    sim_dir.mkdir(parents=True)
+    pd.DataFrame([{
+        "player_id": 101,
+        "player_name": "Erling Haaland",
+        "team": "Manchester City",
+        "exp_total_pts": 5.82,
+        "pred_appear_prob": 0.95,
+        "pred_minutes_uncond": 82.0,
+        "pred_minutes": 86.0,
+        "pred_exp_goals": 0.68,
+        "pred_exp_assists": 0.11,
+        "pred_cs_prob": 0.42,
+    }]).to_csv(run_dir / "predictions.csv", index=False)
+    draws = np.array([2.0, 2.0, 6.0, 9.0, 10.1], dtype=float).reshape(-1, 1)
+    np.save(sim_dir / "total_points.npy", draws)
+    (sim_dir / "player_ids.json").write_text(json.dumps([101]), encoding="utf-8")
+    (sim_dir / "player_names.json").write_text(json.dumps(["Erling Haaland"]), encoding="utf-8")
+
+    synced = sync_gw1_from_weekly_run(payload, run_dir)
+    assert synced == 1
+    p = payload["players"][0]
+    assert p["weeks"]["18"]["xpts"] == 5.82
+    assert p["weeks"]["18"]["xg"] == 0.68
+    assert p["weeks"]["18"]["distribution"]["mean"] == 5.82
+    assert p["five_week_total"] == pytest.approx(5.82 + 5.0 + 5.0, abs=1e-2)
+    assert p["total"]["mean"] == p["five_week_total"]
+    assert p["average"]["mean"] == pytest.approx(p["five_week_total"] / 3, abs=1e-2)
+

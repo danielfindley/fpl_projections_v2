@@ -30,8 +30,8 @@ from src.five_week import (
     build_role_grid,
     current_durability,
 )
-from src.five_week_viz import build_report_payload, render_five_week_html
-from src.odds import load_latest_odds_snapshot
+from src.five_week_viz import build_report_payload, render_five_week_html, sync_gw1_from_weekly_run
+from src.odds import load_latest_atgs_snapshot, load_latest_odds_snapshot
 from src.pipeline import FPLPipeline
 
 
@@ -197,7 +197,7 @@ def main() -> int:
     else:
         print(f"GW{gameweeks[0]} lineups: no snapshot saved; minutes model only")
 
-    # Same for the GW+1 match odds the weekly deploy blended in (read-only snapshot).
+    # Same for the GW+1 match odds & ATGS player odds the weekly deploy blended in.
     odds = load_latest_odds_snapshot(gameweeks[0], season, data_dir=ROOT / "data")
     if not odds.empty:
         pipeline.last_odds = odds
@@ -205,6 +205,14 @@ def main() -> int:
         print(f"GW{gameweeks[0]} odds: {len(odds)} fixtures from snapshot")
     else:
         print(f"GW{gameweeks[0]} odds: no snapshot saved; pure stats")
+
+    atgs = load_latest_atgs_snapshot(gameweeks[0], season, data_dir=ROOT / "data")
+    if not atgs.empty:
+        pipeline.last_atgs_odds = atgs
+        pipeline._last_atgs_gameweek = gameweeks[0]
+        print(f"GW{gameweeks[0]} ATGS odds: {len(atgs)} player lines from snapshot")
+    else:
+        print(f"GW{gameweeks[0]} ATGS odds: no snapshot saved")
 
     live_availability = data_loader.get_fpl_availability()
     inclusive_availability = _inclusive_availability(live_availability)
@@ -236,6 +244,15 @@ def main() -> int:
             )
 
     payload = build_report_payload(forecasts, season, metrics)
+    # Align GW+1 identically with the latest weekly deploy run (20k sims + ATGS) if present
+    weekly_runs = sorted(
+        (ROOT / "data" / "runs").glob(f"gw{gameweeks[0]}_*"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if weekly_runs and (weekly_runs[0] / "predictions.csv").exists():
+        n_synced = sync_gw1_from_weekly_run(payload, weekly_runs[0])
+        print(f"Synced GW{gameweeks[0]} identically from {weekly_runs[0].name} ({n_synced} players)")
     html_path = render_five_week_html(payload, output_dir / "five_week_predictions.html")
     _write_long_csv(payload, output_dir / "five_week_predictions.csv")
     (output_dir / "model_metrics.json").write_text(

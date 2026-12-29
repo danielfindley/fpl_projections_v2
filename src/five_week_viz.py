@@ -251,6 +251,136 @@ def build_report_payload(
     return payload
 
 
+def _resample_from_histogram(hist: List[Dict], n: int, rng: np.random.Generator) -> np.ndarray:
+    if not hist:
+        return np.zeros(n, dtype=float)
+    vals = np.array([float(b["value"]) for b in hist], dtype=float)
+    probs = np.array([max(0.0, float(b["probability"])) for b in hist], dtype=float)
+    s = float(probs.sum())
+    if s <= 0:
+        return np.zeros(n, dtype=float)
+    probs /= s
+    return rng.choice(vals, size=n, p=probs)
+
+
+def sync_gw1_from_weekly_run(payload: Dict, run_dir: Path, seed: int = 42) -> int:
+    """Align GW+1 in a 5-week report payload with the canonical weekly deploy run.
+
+    Copies GW+1 expected points, component means (minutes, xG, xA, CS), and the
+    exact 20,000-sim points distribution from ``run_dir`` so GW+1 matches
+    ``distributions.html`` to the hundredth, then recomputes each player's
+    5-week total/average distributions consistently.
+    """
+    run_dir = Path(run_dir)
+    pred_path = run_dir / "predictions.csv"
+    if not pred_path.exists():
+        return 0
+    gws = payload.get("meta", {}).get("gameweeks") or []
+    if not gws:
+        return 0
+    gw1 = int(gws[0])
+    gw1_key = str(gw1)
+
+    preds = pd.read_csv(pred_path)
+    sim_dir = run_dir / "simulations"
+    tot_path = sim_dir / "total_points.npy"
+    ids_path = sim_dir / "player_ids.json"
+    names_path = sim_dir / "player_names.json"
+
+    sim_by_id: Dict[str, np.ndarray] = {}
+    sim_by_name: Dict[str, np.ndarray] = {}
+    if tot_path.exists():
+        tot_arr = np.load(tot_path)
+        if ids_path.exists():
+            p_ids = json.loads(ids_path.read_text(encoding="utf-8"))
+            for i, pid in enumerate(p_ids):
+                if i < tot_arr.shape[1]:
+                    k = str(pid)
+                    sim_by_id[k] = sim_by_id.get(k, 0) + tot_arr[:, i]
+        if names_path.exists():
+            p_names = json.loads(names_path.read_text(encoding="utf-8"))
+            for i, nm in enumerate(p_names):
+                if i < tot_arr.shape[1]:
+                    k = str(nm).strip().lower()
+                    sim_by_name[k] = sim_by_name.get(k, 0) + tot_arr[:, i]
+
+    pred_by_id: Dict[str, pd.DataFrame] = {}
+    if "player_id" in preds.columns:
+        for pid, grp in preds.groupby("player_id", sort=False):
+            pred_by_id[str(pid)] = grp
+    pred_by_name: Dict[str, pd.DataFrame] = {}
+    if "player_name" in preds.columns:
+        for nm, grp in preds.groupby(preds["player_name"].astype(str).str.strip().str.lower(), sort=False):
+            pred_by_name[str(nm)] = grp
+
+    rng = np.random.default_rng(seed)
+    n_tot = 20000
+    synced = 0
+    n_gws = max(len(gws), 1)
+
+    for player in payload.get("players", []):
+        pid = str(player.get("id", ""))
+        pname = str(player.get("name", "")).strip().lower()
+        rows = pred_by_id.get(pid)
+        if rows is None:
+            rows = pred_by_name.get(pname)
+        if rows is None or gw1_key not in player.get("weeks", {}):
+            continue
+
+        wk = player["weeks"][gw1_key]
+        sims = sim_by_id.get(pid)
+        if sims is None:
+            sims = sim_by_name.get(pname)
+
+        if sims is not None and len(sims) > 0:
+            wk["xpts"] = round(float(np.mean(sims)), 3)
+            wk["distribution"] = _distribution(sims, upside_threshold=10)
+        elif "exp_total_pts" in rows.columns:
+            wk["xpts"] = round(float(rows["exp_total_pts"].sum()), 3)
+
+        if "pred_appear_prob" in rows.columns:
+            wk["appearance"] = round(float(1.0 - np.prod(1.0 - rows["pred_appear_prob"])), 4)
+        if "pred_minutes_uncond" in rows.columns:
+            wk["minutes"] = round(float(rows["pred_minutes_uncond"].sum()), 1)
+        if "pred_minutes" in rows.columns:
+            wk["minutes_if_playing"] = round(float(rows["pred_minutes"].mean()), 1)
+        if "pred_exp_goals" in rows.columns:
+            wk["xg"] = round(float(rows["pred_exp_goals"].sum()), 3)
+        if "pred_exp_assists" in rows.columns:
+            wk["xa"] = round(float(rows["pred_exp_assists"].sum()), 3)
+        if "pred_cs_prob" in rows.columns:
+            wk["clean_sheet"] = round(float(rows["pred_cs_prob"].mean()), 4)
+
+        # Recompute 5-week total & average distributions consistently
+        total_draws = np.zeros(n_tot, dtype=float)
+        exact_sum = 0.0
+        for g in gws:
+            w = player["weeks"].get(str(g))
+            if not w:
+                continue
+            exact_sum += float(w.get("xpts", 0.0))
+            if int(g) == gw1 and sims is not None and len(sims) == n_tot:
+                total_draws += np.asarray(sims, dtype=float)
+            else:
+                total_draws += _resample_from_histogram(
+                    w.get("distribution", {}).get("histogram", []), n_tot, rng
+                )
+        player["total"] = _distribution(total_draws, upside_threshold=30)
+        player["average"] = _distribution(total_draws, scale=n_gws, upside_threshold=6)
+        player["total"]["mean"] = round(exact_sum, 3)
+        player["average"]["mean"] = round(exact_sum / n_gws, 3)
+        player["five_week_total"] = round(exact_sum, 3)
+        player["average_xpts"] = round(exact_sum / n_gws, 3)
+        synced += 1
+
+    payload["players"] = sorted(
+        payload.get("players", []),
+        key=lambda pl: pl.get("average_xpts", 0.0),
+        reverse=True,
+    )
+    return synced
+
+
 def render_five_week_html(payload: Dict, output_path: Path) -> Path:
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

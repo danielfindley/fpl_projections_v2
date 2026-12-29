@@ -18,6 +18,7 @@ from sklearn.metrics import log_loss, mean_absolute_error
 from .data_loader import get_fpl_positions, map_fpl_position
 from .features import (APPEARANCE_FEATURES, _compute_calendar_minutes_features,
                        chronological_frame, prior_stat, resolve_defcon_positions)
+from .odds import attach_atgs_odds, blend_atgs_goals
 from .pipeline import FPL_POINTS, fpl_chance_of_playing
 
 
@@ -504,6 +505,49 @@ class FiveWeekForecaster:
             future = p._reconcile_attack_rates(
                 future, p.models, verbose=False, allow_market_fallback=(horizon == 1),
             )
+        if horizon == 1:
+            atgs_for_gw = getattr(p, "last_atgs_odds", None)
+            atgs_gw = getattr(p, "_last_atgs_gameweek", None)
+            atgs_w = float(getattr(p, "atgs_odds_weight", 0.0) or 0.0)
+            if (
+                atgs_for_gw is not None
+                and not atgs_for_gw.empty
+                and atgs_w > 0
+                and (atgs_gw is None or int(atgs_gw) == int(gameweek))
+            ):
+                future = attach_atgs_odds(future, atgs_for_gw, verbose=verbose)
+                g_atgs, n_blended, n_sides = blend_atgs_goals(
+                    future,
+                    future["pred_exp_goals"].to_numpy(dtype=float),
+                    future["pred_appear_prob"].to_numpy(dtype=float),
+                    future["pred_minutes"].to_numpy(dtype=float),
+                    weight=atgs_w,
+                )
+                future["pred_exp_goals"] = g_atgs
+                if "pred_pen_goals" in future.columns:
+                    cond_pg = np.minimum(
+                        pd.to_numeric(future["pred_pen_goals"], errors="coerce")
+                        .fillna(0.0)
+                        .to_numpy(dtype=float),
+                        g_atgs,
+                    )
+                    future["pred_pen_goals"] = cond_pg
+                    future["pred_np_goals"] = np.maximum(g_atgs - cond_pg, 0.0)
+                    future["pred_pen_goal_share"] = np.clip(
+                        np.divide(
+                            cond_pg,
+                            g_atgs,
+                            out=np.zeros(len(g_atgs), dtype=float),
+                            where=g_atgs > 1e-6,
+                        ),
+                        0.0,
+                        1.0,
+                    )
+                if verbose and n_blended > 0:
+                    print(
+                        f"  ATGS player odds blend (w={atgs_w:.2f}): "
+                        f"blended {n_blended} players across {n_sides} team-sides"
+                    )
         future, draws = p._simulate_points(
             future, probability, state_minutes, n_simulations=self.n_sims, seed=seed)
         future = future.reset_index(drop=True)
