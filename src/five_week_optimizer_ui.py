@@ -116,6 +116,7 @@ OPTIMIZER_CSS = r'''
   transition:all .14s ease;
 }
 .seg button:hover{color:var(--ink)}
+.seg button:disabled{opacity:.35;cursor:not-allowed}
 .seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
 .seg.mono button{font-family:var(--font-mono);font-size:12px}
 
@@ -627,6 +628,11 @@ OPTIMIZER_HTML = r'''
       <div class="opt-status" id="optStatus">Enter your FPL Team ID to load your 15-man squad, or try the £100m template.</div>
 
       <div class="opt-controls">
+        <div class="ctl-group" id="startGwGroup">
+          <span class="ctl-label">Start GW</span>
+          <div class="seg mono" id="startGwSeg" role="group" aria-label="Starting gameweek"></div>
+        </div>
+
         <div class="ctl-group">
           <span class="ctl-label">Horizon</span>
           <div class="seg mono" id="horizonSeg" role="group" aria-label="Optimization horizon">
@@ -2580,6 +2586,7 @@ OPTIMIZER_UI_JS = r'''
 
   const state = {
     tab: 'forecast',
+    startGwIdx: 0,             // 0..GW_LIST.length-1 (index into GW_LIST)
     horizon: Math.min(5, GW_LIST.length),
     mode: 'transfers',         // 'transfers' | 'wildcard' | 'freehit'
     wcStep: 0,                 // 0..horizon-1 when mode === 'wildcard'
@@ -2618,7 +2625,11 @@ OPTIMIZER_UI_JS = r'''
     dragPayload: null,
   };
 
-  function activeGwIndices() { return Array.from({ length: state.horizon }, (_, i) => i); }
+  function activeGwIndices() {
+    const start = Math.max(0, Math.min(GW_LIST.length - 1, state.startGwIdx));
+    const len = Math.max(1, Math.min(state.horizon, GW_LIST.length - start));
+    return Array.from({ length: len }, (_, i) => start + i);
+  }
 
   function wkSellPriceT(wk, fid) {
     return sellPriceOf(pool, fid, state.sellPrices, wk && wk.soldOrig);
@@ -2773,40 +2784,61 @@ OPTIMIZER_UI_JS = r'''
   }
 
   function updateControls() {
-    const h = state.horizon;
+    const maxH = Math.max(1, GW_LIST.length - state.startGwIdx);
+    if (state.horizon > maxH) state.horizon = maxH;
+    const gwi = activeGwIndices();
+    const h = gwi.length;
     const isWc = state.mode === 'wildcard';
     const isFh = state.mode === 'freehit';
     const isChip = isWc || isFh;
     const hasTeam = state.baseSquad != null;
+
+    // Populate Start GW selector (e.g. GW18..GW22) and disable out-of-range Horizon buttons
+    const startSeg = document.getElementById('startGwSeg');
+    startSeg.innerHTML = GW_LIST.map((gw, i) =>
+      `<button type="button" data-sidx="${i}" class="${i === state.startGwIdx ? 'on' : ''}">GW${gw}</button>`
+    ).join('');
+    document.querySelectorAll('#horizonSeg button').forEach(b => {
+      const hv = Number(b.dataset.h);
+      b.disabled = hv > maxH;
+      b.classList.toggle('on', hv === h);
+    });
+
     if (state.wcStep >= h) state.wcStep = h - 1;
-    const maxFhSteps = (!hasTeam && isFh) ? GW_LIST.length : h;
-    if (state.fhStep >= maxFhSteps) state.fhStep = maxFhSteps - 1;
+    const availFhGwi = (!hasTeam && isFh)
+      ? Array.from({ length: maxH }, (_, i) => state.startGwIdx + i)
+      : gwi;
+    if (state.fhStep >= availFhGwi.length) state.fhStep = availFhGwi.length - 1;
+    const chipGwi = isFh ? availFhGwi : gwi;
     const activeChipStep = isWc ? state.wcStep : state.fhStep;
-    const chipGwNum = GW_LIST[activeChipStep] ?? GW_LIST[0];
+    const chipGwNum = GW_LIST[chipGwi[activeChipStep]] ?? GW_LIST[gwi[0]];
+    const startGwNum = GW_LIST[gwi[0]];
+    const endGwNum = GW_LIST[gwi[h - 1]];
 
     const optBtn = document.getElementById('btnOptimize');
     if (isWc) {
       optBtn.textContent = hasTeam
         ? (h > 1 ? `Optimize WC (GW${chipGwNum})` : `Build GW${chipGwNum} Wildcard`)
-        : `Build ${h}-GW Wildcard`;
+        : (h > 1 ? `Build GW${startGwNum}–${endGwNum} WC` : `Build GW${startGwNum} Wildcard`);
     } else if (isFh) {
       optBtn.textContent = hasTeam && h > 1
         ? `Optimize FH (GW${chipGwNum})`
         : `Build GW${chipGwNum} Free Hit`;
     } else {
-      optBtn.textContent = `Optimize ${h} Week${h === 1 ? '' : 's'}`;
+      optBtn.textContent = h === 1
+        ? `Optimize GW${startGwNum}`
+        : (state.startGwIdx > 0 ? `Optimize GW${startGwNum}–${endGwNum}` : `Optimize ${h} Weeks`);
     }
 
     // Show WC Week / FH Week picker when user has a team & horizon > 1, or in guest Free Hit mode
-    const showChipWeek = (isWc && hasTeam && h > 1) || (isFh && ((hasTeam && h > 1) || (!hasTeam && GW_LIST.length > 1)));
+    const showChipWeek = (isWc && hasTeam && h > 1) || (isFh && ((hasTeam && h > 1) || (!hasTeam && availFhGwi.length > 1)));
     const chipWeekGroup = document.getElementById('chipWeekGroup');
     chipWeekGroup.hidden = !showChipWeek;
     if (showChipWeek) {
       document.getElementById('chipWeekLabel').textContent = isWc ? 'WC Week' : 'FH Week';
-      const maxSteps = isFh ? maxFhSteps : h;
       const seg = document.getElementById('chipWeekSeg');
-      seg.innerHTML = Array.from({ length: maxSteps }, (_, s) =>
-        `<button type="button" data-cstep="${s}" class="${s === activeChipStep ? 'on' : ''}">GW${GW_LIST[s]}</button>`
+      seg.innerHTML = chipGwi.map((gi, s) =>
+        `<button type="button" data-cstep="${s}" class="${s === activeChipStep ? 'on' : ''}">GW${GW_LIST[gi]}</button>`
       ).join('');
     }
 
@@ -3209,7 +3241,8 @@ OPTIMIZER_UI_JS = r'''
         }
 
         if (state.mode === 'freehit') {
-          const fhGwi = (!state.baseSquad) ? [Math.min(state.fhStep, GW_LIST.length - 1)] : gwi;
+          const fhIdx = Math.min(state.startGwIdx + state.fhStep, GW_LIST.length - 1);
+          const fhGwi = (!state.baseSquad) ? [fhIdx] : gwi;
           const fhStep = (!state.baseSquad) ? 0 : Math.min(state.fhStep, gwi.length - 1);
           const fhConstraints = (!state.baseSquad) ? buildStepConstraints(fhGwi) : c;
           const best = optimizeWithFreeHit(pool, state.baseSquad, state.bankTenths, state.ft, fhGwi, {
@@ -3305,8 +3338,9 @@ OPTIMIZER_UI_JS = r'''
             'err'
           );
         } else {
+          const span = gwi.length === 1 ? `GW${GW_LIST[gwi[0]]}` : `GW${GW_LIST[gwi[0]]}–GW${GW_LIST[gwi[gwi.length - 1]]}`;
           setStatus(
-            `Optimized ${state.horizon}-GW plan${tagStr} in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'}, <b>${custom.ftEnd} FT</b> left (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
+            `Optimized ${span} plan${tagStr} in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'}, <b>${custom.ftEnd} FT</b> left (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
             'ok'
           );
         }
@@ -3617,8 +3651,9 @@ OPTIMIZER_UI_JS = r'''
 
     // Update sort pill labels with active arrow
     const arrow = state.topSortDir === 'desc' ? ' ↓' : ' ↑';
+    const hLen = activeGwIndices().length;
     document.getElementById('topSortGwBtn').textContent = `GW${gwNum}` + (state.topSort === 'gw' ? arrow : '');
-    document.getElementById('topSortHorBtn').textContent = `${state.horizon}W` + (state.topSort === 'horizon' ? arrow : '');
+    document.getElementById('topSortHorBtn').textContent = `${hLen}W` + (state.topSort === 'horizon' ? arrow : '');
     document.getElementById('topSortPriceBtn').textContent = `£` + (state.topSort === 'price' ? arrow : '');
     document.getElementById('topSortValBtn').textContent = `Pts/£` + (state.topSort === 'value' ? arrow : '');
     syncSeg('topSortSeg', 'sort', state.topSort);
@@ -3713,9 +3748,9 @@ OPTIMIZER_UI_JS = r'''
     }).join('');
     const priceHdr = state.sellPrices.size > 0 ? '<th title="FPL selling price (with Buy / Now price below)">Sell £</th>' : '<th>£</th>';
     document.getElementById('squadTable').innerHTML =
-      `<thead><tr><th>GW${gwNum} Squad</th>${priceHdr}<th class="cur-gw">GW${gwNum} Pts</th><th>${state.horizon}W Pts</th><th>Actions</th></tr></thead><tbody>${openRowsHtml}${rowsHtml}</tbody>`;
+      `<thead><tr><th>GW${gwNum} Squad</th>${priceHdr}<th class="cur-gw">GW${gwNum} Pts</th><th>${gwi.length}W Pts</th><th>Actions</th></tr></thead><tbody>${openRowsHtml}${rowsHtml}</tbody>`;
     document.getElementById('inspectorNote').innerHTML =
-      `Click <b>Lock</b> to keep a player, <b>Ban</b> to force-sell them in Optimize, or <b>×</b> to remove them manually. Switch to <b>All Players</b> to lock future targets (e.g. pick GW${GW_LIST[1] || gwNum} &amp; Lock).`;
+      `Click <b>Lock</b> to keep a player, <b>Ban</b> to force-sell them in Optimize, or <b>×</b> to remove them manually. Switch to <b>All Players</b> to lock future targets (e.g. pick GW${GW_LIST[gwi[1] ?? gwi[0]]} &amp; Lock).`;
   }
 
   function renderAllPlayersTable(plan, wk, activeOpen) {
@@ -3831,7 +3866,7 @@ OPTIMIZER_UI_JS = r'''
         <th>Players (${allFiltered.length})</th>
         <th class="${state.topSort === 'price' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="price">£${thArrow('price')}</button></th>
         <th class="${state.topSort === 'gw' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="gw">GW${gwNum} Pts${thArrow('gw')}</button></th>
-        <th class="${state.topSort === 'horizon' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="horizon">${state.horizon}W Pts${thArrow('horizon')}</button></th>
+        <th class="${state.topSort === 'horizon' ? 'cur-gw' : ''}"><button class="th-sort" data-th-sort="horizon">${gwi.length}W Pts${thArrow('horizon')}</button></th>
         <th>Actions</th>
       </tr></thead><tbody>${rowsHtml}</tbody>`;
 
@@ -4081,6 +4116,12 @@ OPTIMIZER_UI_JS = r'''
       state.budgetEdited = false;
       state.activeChip = null;
       state.ft = Math.max(0, Math.min(5, Number(data.estimated_ft || 1)));
+      // Auto-select the first unplayed GW after picks_gw (e.g. GW19 once GW18 deadline passes!)
+      const nextGwIdx = data.picks_gw != null ? GW_LIST.findIndex(gw => gw > Number(data.picks_gw)) : 0;
+      state.startGwIdx = nextGwIdx >= 0 ? nextGwIdx : 0;
+      state.horizon = Math.max(1, GW_LIST.length - state.startGwIdx);
+      state.wcStep = 0;
+      state.fhStep = 0;
       state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
       state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
       state.focusedOpenOutId = null;
@@ -4097,7 +4138,8 @@ OPTIMIZER_UI_JS = r'''
 
       const sellSum = (squadCost(ids, pool, state.sellPrices) / 10).toFixed(1);
       const priceNote = state.sellPrices.size > 0 ? ` · Sell value £${sellSum}m` : '';
-      setStatus(`Loaded <b>${esc(data.team_name)}</b> (GW${data.picks_gw} picks · ${state.ft} FT · £${(state.bankTenths / 10).toFixed(1)}m bank${priceNote}).`, 'ok');
+      const startNote = state.startGwIdx > 0 ? ` · Planning from <b>GW${GW_LIST[state.startGwIdx]}</b>` : '';
+      setStatus(`Loaded <b>${esc(data.team_name)}</b> (GW${data.picks_gw} picks · ${state.ft} FT · £${(state.bankTenths / 10).toFixed(1)}m bank${priceNote}${startNote}).`, 'ok');
       rebuildLedgerPlans(false);
     } catch (err) {
       setStatus(esc(err.message || 'Could not load team.'), 'err');
@@ -4154,7 +4196,8 @@ OPTIMIZER_UI_JS = r'''
     btn.textContent = 'building…';
     setTimeout(() => {
       try {
-        const wc = optimizeWildcard(pool, [0], 1000, { useBench: state.useBench });
+        const startIdx = state.startGwIdx;
+        const wc = optimizeWildcard(pool, [startIdx], 1000, { useBench: state.useBench });
         if (!wc) return;
         state.teamMeta = null;
         state.baseSquad = [...wc.squad];
@@ -4177,7 +4220,7 @@ OPTIMIZER_UI_JS = r'''
         document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
         document.getElementById('budgetInput').value = '100.0';
         document.getElementById('drawerBudgetInput').value = '100.0';
-        setStatus(`Loaded optimal GW${GW_LIST[0]} £100m template.`, 'ok');
+        setStatus(`Loaded optimal GW${GW_LIST[startIdx]} £100m template.`, 'ok');
         rebuildLedgerPlans(false);
       } finally {
         btn.disabled = false;
@@ -4270,10 +4313,36 @@ OPTIMIZER_UI_JS = r'''
     updateControls();
   });
 
+  document.getElementById('startGwSeg').addEventListener('click', e => {
+    const b = e.target.closest('button[data-sidx]');
+    if (!b) return;
+    const nextIdx = Number(b.dataset.sidx);
+    if (nextIdx === state.startGwIdx) return;
+    state.startGwIdx = nextIdx;
+    state.horizon = Math.max(1, GW_LIST.length - state.startGwIdx);
+    state.wcStep = 0;
+    state.fhStep = 0;
+    state.selectedStep = 0;
+    state.activeChip = null;
+    state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
+    state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
+    state.focusedOpenOutId = null;
+    updateControls();
+    const gwi = activeGwIndices();
+    const span = gwi.length === 1 ? `GW${GW_LIST[gwi[0]]}` : `GW${GW_LIST[gwi[0]]}–GW${GW_LIST[gwi[gwi.length - 1]]}`;
+    if (state.plans.best) {
+      runOptimize();
+    } else if (state.baseSquad) {
+      rebuildLedgerPlans(false);
+      setStatus(`Planning from <b>${span}</b> — adjust <b>Free Transfers</b> if needed, then click Optimize.`, 'ok');
+    }
+  });
+
   document.getElementById('horizonSeg').addEventListener('click', e => {
     const b = e.target.closest('button[data-h]');
-    if (!b) return;
-    state.horizon = Math.min(Number(b.dataset.h), GW_LIST.length);
+    if (!b || b.disabled) return;
+    const maxH = Math.max(1, GW_LIST.length - state.startGwIdx);
+    state.horizon = Math.min(Number(b.dataset.h), maxH);
     syncSeg('horizonSeg', 'h', state.horizon);
     updateControls();
     if (state.plans.best) runOptimize();

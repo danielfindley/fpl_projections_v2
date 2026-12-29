@@ -123,6 +123,7 @@ def test_render_html_and_js_solver_invariants(tmp_path: Path):
     assert 'id="btnApplyPlan"' not in text
     assert 'id="btnCancelAll"' in text
     assert 'id="rollBiasSeg"' in text
+    assert 'id="startGwSeg"' in text
     assert 'id="chipWeekSeg"' in text
     assert 'data-mode="freehit"' in text
     assert 'id="drawerBudgetInput"' in text
@@ -412,7 +413,30 @@ if (!fhGuest || fhGuest.weeks.length !== 1 || fhGuest.weeks[0].gwIdx !== 2 || fh
 }
 checkSquad(fhGuest.squad, 1000);
 
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, wc0Eff: wc0.totalEff, wc1Eff: wc1.totalEff, fh0Eff: fh0.totalEff, fh1Eff: fh1.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length, spBank: spOpt.bankEnd }));
+// 13. Non-zero Start GW (e.g. start from GW19 -> gwIndices = [1, 2, 3, 4]) across Transfers, Wildcard, and Free Hit!
+const gwiFrom2 = [1, 2, 3, 4];
+const holdFrom2 = S.evaluateHoldPlan(pool, initSq, 50, 3, gwiFrom2, true, sellMap);
+if (holdFrom2.weeks.length !== 4 || holdFrom2.weeks[0].gwIdx !== 1 || holdFrom2.weeks[3].gwIdx !== 4) {
+  throw new Error('Hold from GW2 bad gwIdx slice');
+}
+const trFrom2 = S.optimizeTransferPlan(pool, initSq, 50, 3, gwiFrom2, { sellPrices: sellMap, maxTotalHits: 1, useBench: true });
+if (!trFrom2 || trFrom2.weeks.length !== 4 || trFrom2.weeks[0].gwIdx !== 1 || trFrom2.totalEff <= holdFrom2.totalEff) {
+  throw new Error('Transfer plan starting at GW2 failed');
+}
+const wcFrom2 = S.optimizeWithWildcard(pool, initSq, 50, 3, gwiFrom2, { wcStep: 1, sellPrices: sellMap, maxTotalHits: 1, useBench: true });
+if (!wcFrom2 || wcFrom2.weeks.length !== 4 || wcFrom2.chip.gwIdx !== 2 || wcFrom2.weeks[1].chip !== 'wildcard') {
+  throw new Error('Wildcard starting at GW2 (chip in GW3) failed');
+}
+const fhFrom2 = S.optimizeWithFreeHit(pool, initSq, 50, 3, gwiFrom2, { fhStep: 0, sellPrices: sellMap, maxTotalHits: 1, useBench: true });
+if (!fhFrom2 || fhFrom2.weeks.length !== 4 || fhFrom2.chip.gwIdx !== 1 || fhFrom2.weeks[0].chip !== 'freehit' || fhFrom2.weeks[0].ftAfter !== 3) {
+  throw new Error('Free Hit starting at GW2 failed');
+}
+const fhFrom2Diff = fhFrom2.weeks[1].squad.filter(id => !initSq.includes(id)).length;
+if (fhFrom2Diff !== fhFrom2.weeks[1].moves.length) {
+  throw new Error('FH starting at GW2 did not revert in GW3');
+}
+
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, wc0Eff: wc0.totalEff, wc1Eff: wc1.totalEff, fh0Eff: fh0.totalEff, fh1Eff: fh1.totalEff, trFrom2Eff: trFrom2.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length, spBank: spOpt.bankEnd }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],
