@@ -155,7 +155,7 @@ new vm.Script(fullScript);
 
 const s0 = fullScript.indexOf('const FORMATIONS =');
 const s1 = fullScript.indexOf('// === My Team & 1-5 Week Optimizer UI Controller ===');
-const solverCode = fullScript.slice(s0, s1) + '\nmodule.exports = { buildPlayerPool, evalWeek, evalWeekFast, optimizeWildcard, optimizeWithWildcard, optimizeWithFreeHit, optimizeTransferPlan, evaluateHoldPlan, evaluateTransferLedger, squadCost };';
+const solverCode = fullScript.slice(s0, s1) + '\nmodule.exports = { buildPlayerPool, evalWeek, evalWeekFast, optimizeWildcard, optimizeWithWildcard, optimizeWithFreeHit, optimizeTransferPlan, optimizeFromStep, evaluateHoldPlan, evaluateTransferLedger, squadCost };';
 const mod = { exports: {} };
 new vm.Script(solverCode).runInNewContext({ module: mod, exports: mod.exports, console, performance });
 const S = mod.exports;
@@ -436,7 +436,124 @@ if (fhFrom2Diff !== fhFrom2.weeks[1].moves.length) {
   throw new Error('FH starting at GW2 did not revert in GW3');
 }
 
-console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, wc0Eff: wc0.totalEff, wc1Eff: wc1.totalEff, fh0Eff: fh0.totalEff, fh1Eff: fh1.totalEff, trFrom2Eff: trFrom2.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length, spBank: spOpt.bankEnd }));
+// 14. Optimize from any GW while KEEPING prior manual transfers (exact squad, sellPrices, bank, FTs)!
+// Make 2 manual transfers in GW1 (step 0): #36 -> #32 (using sellPrice=95!) and #35 -> #33, then optimize from GW2 (fromStep=1)
+const gw1Manual = [{ outId: 36, inId: 32 }, { outId: 35, inId: 33 }];
+const pre1 = S.evaluateTransferLedger(pool, initSq, 50, 2, [0], [gw1Manual], true, 4, null, sellMap);
+const holdAfterGw1 = S.evaluateTransferLedger(pool, initSq, 50, 2, gwi5, [gw1Manual, [], [], [], []], true, 4, null, sellMap);
+const optFromGw2 = S.optimizeFromStep(pool, initSq, 50, 2, gwi5, {
+  mode: 'transfers',
+  fromStep: 1,
+  prefixMoves: [gw1Manual, [{ outId: 19, inId: 24 }], [], [], []], // old GW2 move must be replaced, GW1 kept!
+  sellPrices: sellMap,
+  maxTotalHits: 1,
+  useBench: true,
+});
+if (!optFromGw2 || optFromGw2.error || !optFromGw2.plan) {
+  throw new Error('optimizeFromStep(fromStep=1) failed: ' + JSON.stringify(optFromGw2));
+}
+const p2 = optFromGw2.plan;
+if (p2.weeks.length !== 5 || p2.weeks[0].moves.length !== 2) throw new Error('GW1 moves were not preserved');
+if (p2.weeks[0].moves[0].outId !== 36 || p2.weeks[0].moves[0].inId !== 32 || p2.weeks[0].moves[1].outId !== 35 || p2.weeks[0].moves[1].inId !== 33) {
+  throw new Error('GW1 manual moves altered: ' + JSON.stringify(p2.weeks[0].moves));
+}
+if (p2.weeks[0].bankAfter !== pre1.bankEnd || p2.weeks[1].ftBefore !== pre1.ftEnd) {
+  throw new Error('GW1->GW2 bank/FT handoff mismatch');
+}
+if (p2.totalEff <= holdAfterGw1.totalEff) {
+  throw new Error('Expected optimizeFromStep(fromStep=1) to beat holding post-GW1 squad');
+}
+for (const wk of p2.weeks) {
+  checkSquad(wk.squad, null);
+  if (wk.bankAfter < 0) throw new Error('Negative bank in optFromGw2');
+}
+// Ledger parity across full 5 GWs
+const p2Moves = p2.weeks.map(w => w.moves.map(m => ({ outId: m.outId, inId: m.inId })));
+const p2Chk = S.evaluateTransferLedger(pool, initSq, 50, 2, gwi5, p2Moves, true, 4, null, sellMap);
+if (p2.bankEnd !== p2Chk.bankEnd || Math.abs(p2.totalEff - p2Chk.totalEff) > 1e-6) {
+  throw new Error('optFromGw2 ledger parity failed');
+}
+
+// 14b. Unfilled open slot in GW1 rejects cleanly instead of corrupting GW2 optimization
+const openErr = S.optimizeFromStep(pool, initSq, 50, 2, gwi5, {
+  mode: 'transfers',
+  fromStep: 1,
+  prefixMoves: [[], [], [], [], []],
+  prefixPending: [[36], [], [], [], []],
+  sellPrices: sellMap,
+});
+if (openErr.error !== 'open_slots_in_prefix' || openErr.plan !== null) {
+  throw new Error('Expected open_slots_in_prefix error, got: ' + JSON.stringify(openErr));
+}
+
+// 14c. Manual GW1 transfers + optimize from GW2 with lock in GW3 & No-Hit suffix even after manual GW1 hit!
+const noHitSuffix = S.optimizeFromStep(pool, initSq, 50, 1, gwi5, {
+  mode: 'transfers',
+  fromStep: 1,
+  prefixMoves: [gw1Manual], // 2 moves with 1 FT -> 1 manual hit in GW1
+  lockByStep: [[], [], [34], [], []],
+  banByStep: [[], [24], [24], [24], [24]],
+  sellPrices: sellMap,
+  maxTotalHits: 0,
+  useBench: true,
+});
+if (!noHitSuffix.plan || noHitSuffix.plan.weeks[0].hits !== 1 || noHitSuffix.plan.suffixHits !== 0) {
+  throw new Error('Suffix No-Hit isolation failed: ' + JSON.stringify({ g1h: noHitSuffix.plan?.weeks[0]?.hits, sh: noHitSuffix.plan?.suffixHits }));
+}
+if (!noHitSuffix.plan.weeks[2].squad.includes(34)) throw new Error('GW3 lock failed when optimizing from GW2');
+if (noHitSuffix.plan.weeks.slice(1).some(w => w.squad.includes(24))) throw new Error('GW2+ ban violated');
+
+// 14d. Manual GW1 transfers + Free Hit in GW2 (GW3 must revert to post-GW1 squad, NOT pre-GW1 initSq!)
+const fhAfterGw1 = S.optimizeFromStep(pool, initSq, 50, 2, gwi5, {
+  mode: 'freehit',
+  fromStep: 1,
+  fhStep: 1,
+  prefixMoves: [gw1Manual],
+  sellPrices: sellMap,
+  maxTotalHits: 0,
+  useBench: true,
+});
+if (!fhAfterGw1.plan || fhAfterGw1.plan.weeks[0].moves.length !== 2 || fhAfterGw1.plan.weeks[1].chip !== 'freehit') {
+  throw new Error('Free Hit after GW1 manual moves failed');
+}
+const postGw1Sq = fhAfterGw1.plan.weeks[0].squad;
+const gw3DiffFromPostGw1 = fhAfterGw1.plan.weeks[2].squad.filter(id => !postGw1Sq.includes(id)).length;
+if (gw3DiffFromPostGw1 !== fhAfterGw1.plan.weeks[2].moves.length) {
+  throw new Error('GW2 FH after GW1 moves did not revert to post-GW1 squad in GW3');
+}
+
+// 14e. Manual GW1 transfers + Wildcard in GW2 (preserves GW1 moves + wcHoldPlan keeps GW1 moves)
+const wcAfterGw1 = S.optimizeFromStep(pool, initSq, 50, 2, gwi5, {
+  mode: 'wildcard',
+  fromStep: 1,
+  wcStep: 1,
+  prefixMoves: [gw1Manual],
+  sellPrices: sellMap,
+  maxTotalHits: 1,
+  useBench: true,
+});
+if (!wcAfterGw1.plan || wcAfterGw1.plan.weeks[0].moves.length !== 2 || wcAfterGw1.plan.weeks[1].chip !== 'wildcard' || !wcAfterGw1.plan.wcHoldPlan || wcAfterGw1.plan.wcHoldPlan.weeks[0].moves.length !== 2) {
+  throw new Error('Wildcard after GW1 manual moves failed');
+}
+
+// 14f. Pre-existing GW1 Free Hit chip kept while optimizing GW2-GW5 transfers (GW2 must revert to initSq + preserved FTs!)
+const trAfterGw1Fh = S.optimizeFromStep(pool, initSq, 50, 2, gwi5, {
+  mode: 'transfers',
+  fromStep: 1,
+  prefixChip: fh0.chip,
+  sellPrices: sellMap,
+  maxTotalHits: 0,
+  useBench: true,
+});
+if (!trAfterGw1Fh.plan || trAfterGw1Fh.plan.weeks[0].chip !== 'freehit' || trAfterGw1Fh.plan.weeks[1].ftBefore !== 2) {
+  throw new Error('Optimizing from GW2 after GW1 Free Hit failed');
+}
+const gw2DiffFromInit = trAfterGw1Fh.plan.weeks[1].squad.filter(id => !initSq.includes(id)).length;
+if (gw2DiffFromInit !== trAfterGw1Fh.plan.weeks[1].moves.length) {
+  throw new Error('GW2 after kept GW1 Free Hit did not start from reverted initSq');
+}
+
+console.log(JSON.stringify({ ok: true, wcEff: wc.totalEff, wc0Eff: wc0.totalEff, wc1Eff: wc1.totalEff, fh0Eff: fh0.totalEff, fh1Eff: fh1.totalEff, trFrom2Eff: trFrom2.totalEff, optFromGw2Eff: p2.totalEff, holdEff: hold.totalEff, planEff: plan.totalEff, moves: plan.totalTransfers, hits: plan.totalHits, cappedMoves: capped.totalTransfers, chainGain: chain.totalEff - hold.totalEff, rbOffFt: rbOff.ftEnd, rbHighFt: rbHigh.ftEnd, lockUnmet: lockPlan.unmetConstraints.length, spBank: spOpt.bankEnd }));
 """
     res = subprocess.run(
         ["node", "-e", node_script, str(out_html)],

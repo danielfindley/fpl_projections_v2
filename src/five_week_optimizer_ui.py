@@ -245,6 +245,11 @@ OPTIMIZER_CSS = r'''
 }
 .chip-badge.wc{background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent-line)}
 .chip-badge.fh{background:var(--gold-bg);color:var(--gold);border:1px solid rgba(180,83,9,.32)}
+.kept-badge{
+  display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;
+  font:700 9px/1 var(--font-mono);letter-spacing:.05em;text-transform:uppercase;
+  color:var(--ink-3);background:var(--well);border:1px solid var(--border);margin-left:6px;vertical-align:middle;
+}
 .gw-card-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:7px}
 .gw-card-head b{font:800 14px/1 var(--font-sans);color:var(--ink)}
 .gw-card-score{display:inline-flex;align-items:baseline;gap:6px}
@@ -628,11 +633,6 @@ OPTIMIZER_HTML = r'''
       <div class="opt-status" id="optStatus">Enter your FPL Team ID to load your 15-man squad, or try the £100m template.</div>
 
       <div class="opt-controls">
-        <div class="ctl-group" id="startGwGroup">
-          <span class="ctl-label">Start GW</span>
-          <div class="seg mono" id="startGwSeg" role="group" aria-label="Starting gameweek"></div>
-        </div>
-
         <div class="ctl-group">
           <span class="ctl-label">Horizon</span>
           <div class="seg mono" id="horizonSeg" role="group" aria-label="Optimization horizon">
@@ -692,6 +692,11 @@ OPTIMIZER_HTML = r'''
       </div>
 
       <div class="opt-drawer" id="optDrawer" hidden>
+        <div class="ctl-group" id="startGwGroup">
+          <span class="ctl-label" title="Skip earlier gameweeks entirely (to keep GW19 moves and optimize from GW20, click the GW20 card below instead)">Window Start</span>
+          <div class="seg mono" id="startGwSeg" role="group" aria-label="Starting gameweek"></div>
+        </div>
+
         <div class="ctl-group" id="hitsGroup">
           <span class="ctl-label">Hits (-4 pts)</span>
           <div class="seg" id="hitsSeg" role="group" aria-label="Allow point hits">
@@ -1371,6 +1376,7 @@ function evaluateTransferLedger(pool, initSquad, initBankTenths, initFt, gwIndic
     squad: curSq,
     bankEnd: curBank,
     ftEnd: curFt,
+    soldOrigEnd: new Set(soldOrig),
     totalEff: weeks.reduce((s, w) => s + w.netEff, 0),
     totalXiCap: weeks.reduce((s, w) => s + w.netXiCap, 0),
     totalTransfers,
@@ -2570,6 +2576,183 @@ function optimizeWithFreeHit(pool, initSquad, initBankTenths, initFt, gwIndices,
   full.unmetConstraints = unmet;
   return full;
 }
+
+// Optimize starting at `fromStep` (0..H-1) while keeping all prior steps (0..fromStep-1) fixed verbatim!
+// Carries forward exact post-prefix squad, bank, remaining selling prices, soldOrig, and rollover FTs.
+function optimizeFromStep(pool, initSquad, initBankTenths, initFt, gwIndices, opts = {}) {
+  const H = gwIndices.length;
+  const mode = opts.mode || 'transfers';
+  const useBench = opts.useBench !== false;
+  const maxTotalHits = Number(opts.maxTotalHits ?? 3);
+  const rollBias = Math.max(0, Math.min(1, Number(opts.rollBias ?? 0)));
+  const maxPerGw = Number(opts.maxPerGw ?? 3);
+  const sellPrices = normalizeSellPrices(opts.sellPrices);
+  const lockByStep = Array.from({ length: H }, (_, s) => new Set(opts.lockByStep && opts.lockByStep[s] ? opts.lockByStep[s] : []));
+  const banByStep = Array.from({ length: H }, (_, s) => new Set(opts.banByStep && opts.banByStep[s] ? opts.banByStep[s] : []));
+  const rawFrom = initSquad ? Math.max(0, Math.min(H - 1, Number(opts.fromStep ?? 0))) : 0;
+  const wcStep = Math.max(0, Math.min(H - 1, Number(opts.wcStep ?? 0)));
+  const fhStep = Math.max(0, Math.min(H - 1, Number(opts.fhStep ?? 0)));
+  const effFrom = !initSquad
+    ? 0
+    : (mode === 'wildcard' ? Math.min(rawFrom, wcStep) : (mode === 'freehit' ? Math.min(rawFrom, fhStep) : rawFrom));
+
+  if (effFrom === 0) {
+    let plan = null;
+    if (mode === 'wildcard') {
+      plan = optimizeWithWildcard(pool, initSquad, initBankTenths, initFt, gwIndices, {
+        wcStep,
+        budgetTenths: opts.budgetTenths ?? null,
+        lockByStep,
+        banByStep,
+        sellPrices,
+        maxTotalHits,
+        rollBias,
+        maxPerGw,
+        useBench,
+      });
+    } else if (mode === 'freehit') {
+      plan = optimizeWithFreeHit(pool, initSquad, initBankTenths, initFt, gwIndices, {
+        fhStep,
+        budgetTenths: opts.budgetTenths ?? null,
+        lockByStep,
+        banByStep,
+        sellPrices,
+        maxTotalHits,
+        rollBias,
+        maxPerGw,
+        useBench,
+      });
+    } else {
+      plan = optimizeTransferPlan(pool, initSquad, initBankTenths, initFt, gwIndices, {
+        lockByStep,
+        banByStep,
+        sellPrices,
+        maxTotalHits,
+        rollBias,
+        maxPerGw,
+        useBench,
+      });
+    }
+    if (plan) {
+      plan.optimizedFromStep = 0;
+      plan.prefixTransfers = 0;
+      plan.suffixTransfers = plan.totalTransfers;
+      plan.suffixHits = plan.totalHits;
+    }
+    return { plan, fromStep: 0, prefixTransfers: 0, prefixChip: null, error: null };
+  }
+
+  // Evaluate frozen prefix [0 .. effFrom - 1]
+  const preGwi = gwIndices.slice(0, effFrom);
+  const preMovesRaw = Array.from({ length: effFrom }, (_, s) =>
+    (opts.prefixMoves && opts.prefixMoves[s])
+      ? opts.prefixMoves[s].map(m => ({ outId: m.outId, inId: m.inId }))
+      : []
+  );
+  const prePendingRaw = Array.from({ length: effFrom }, (_, s) =>
+    (opts.prefixPending && opts.prefixPending[s]) ? [...opts.prefixPending[s]] : []
+  );
+  // In transfers mode, preserve any active WC/FH chip already placed in a frozen prior week
+  const keptChip = (mode === 'transfers' && opts.prefixChip && opts.prefixChip.step < effFrom
+    && Array.isArray(opts.prefixChip.squad) && opts.prefixChip.squad.length === 15)
+    ? { ...opts.prefixChip, squad: [...opts.prefixChip.squad] }
+    : null;
+
+  const pre = evaluateTransferLedger(
+    pool, initSquad, initBankTenths, initFt, preGwi,
+    preMovesRaw, useBench, 4, prePendingRaw, sellPrices, keptChip
+  );
+  if (pre.totalOpen > 0 || pre.squad.length !== 15) {
+    const badWk = pre.weeks.find(w => (w.openSlots && w.openSlots.length > 0) || w.squad.length !== 15);
+    return {
+      plan: null,
+      fromStep: effFrom,
+      prefixTransfers: pre.totalTransfers,
+      prefixChip: keptChip,
+      error: 'open_slots_in_prefix',
+      errorGwIdx: badWk ? badWk.gwIdx : preGwi[preGwi.length - 1],
+    };
+  }
+
+  const sufSq = [...pre.squad];
+  const sufBank = pre.bankEnd;
+  const sufFt = pre.ftEnd;
+  const sufSellPrices = _filterSellMap(sellPrices, sufSq, pre.soldOrigEnd);
+  const sufGwi = gwIndices.slice(effFrom);
+  const sufLocks = lockByStep.slice(effFrom);
+  const sufBans = banByStep.slice(effFrom);
+
+  let sufRes = null;
+  let finalChip = keptChip;
+  if (mode === 'wildcard') {
+    const relWc = wcStep - effFrom;
+    sufRes = optimizeWithWildcard(pool, sufSq, sufBank, sufFt, sufGwi, {
+      wcStep: relWc,
+      budgetTenths: (relWc === 0 && opts.budgetTenths != null) ? opts.budgetTenths : null,
+      lockByStep: sufLocks,
+      banByStep: sufBans,
+      sellPrices: sufSellPrices,
+      maxTotalHits,
+      rollBias,
+      maxPerGw,
+      useBench,
+    });
+    if (!sufRes) return { plan: null, fromStep: effFrom, prefixTransfers: pre.totalTransfers, prefixChip: null, error: 'no_solution' };
+    finalChip = sufRes.chip ? { ...sufRes.chip, step: sufRes.chip.step + effFrom } : null;
+  } else if (mode === 'freehit') {
+    const relFh = fhStep - effFrom;
+    sufRes = optimizeWithFreeHit(pool, sufSq, sufBank, sufFt, sufGwi, {
+      fhStep: relFh,
+      budgetTenths: (relFh === 0 && opts.budgetTenths != null) ? opts.budgetTenths : null,
+      lockByStep: sufLocks,
+      banByStep: sufBans,
+      sellPrices: sufSellPrices,
+      maxTotalHits,
+      rollBias,
+      maxPerGw,
+      useBench,
+    });
+    if (!sufRes) return { plan: null, fromStep: effFrom, prefixTransfers: pre.totalTransfers, prefixChip: null, error: 'no_solution' };
+    finalChip = sufRes.chip ? { ...sufRes.chip, step: sufRes.chip.step + effFrom } : null;
+  } else {
+    sufRes = optimizeTransferPlan(pool, sufSq, sufBank, sufFt, sufGwi, {
+      lockByStep: sufLocks,
+      banByStep: sufBans,
+      sellPrices: sufSellPrices,
+      maxTotalHits,
+      rollBias,
+      maxPerGw,
+      useBench,
+    });
+    if (!sufRes) return { plan: null, fromStep: effFrom, prefixTransfers: pre.totalTransfers, prefixChip: keptChip, error: 'no_solution' };
+  }
+
+  const combinedMoves = [
+    ...pre.cleanMovesByStep.map(arr => arr.map(m => ({ outId: m.outId, inId: m.inId }))),
+    ...sufRes.weeks.map(w => (w.moves || []).map(m => ({ outId: m.outId, inId: m.inId }))),
+  ];
+  const full = evaluateTransferLedger(
+    pool, initSquad, initBankTenths, initFt, gwIndices,
+    combinedMoves, useBench, 4, null, sellPrices, finalChip
+  );
+  full.unmetConstraints = (sufRes.unmetConstraints || []).map(u => ({ ...u, step: u.step + effFrom }));
+  full.optimizedFromStep = effFrom;
+  full.prefixTransfers = pre.totalTransfers;
+  full.suffixTransfers = sufRes.totalTransfers;
+  full.suffixHits = sufRes.totalHits;
+
+  if (mode === 'wildcard' && sufRes.wcHoldPlan) {
+    const wcHoldMoves = [
+      ...pre.cleanMovesByStep.map(arr => arr.map(m => ({ outId: m.outId, inId: m.inId }))),
+      ...sufRes.wcHoldPlan.weeks.map(w => (w.moves || []).map(m => ({ outId: m.outId, inId: m.inId }))),
+    ];
+    full.wcHoldPlan = evaluateTransferLedger(
+      pool, initSquad, initBankTenths, initFt, gwIndices,
+      wcHoldMoves, useBench, 4, null, sellPrices, finalChip
+    );
+  }
+  return { plan: full, fromStep: effFrom, prefixTransfers: pre.totalTransfers, prefixChip: keptChip, error: null };
+}
 '''
 
 OPTIMIZER_UI_JS = r'''
@@ -2614,6 +2797,7 @@ OPTIMIZER_UI_JS = r'''
     plans: {},
     activePlanKey: 'custom',
     selectedStep: 0,
+    lastOptimizeFromStep: 0,
     inspectorTab: 'squad',     // 'squad' | 'top'
     topPos: '',
     topSort: 'gw',             // 'gw' | 'horizon' | 'price' | 'value'
@@ -2712,10 +2896,38 @@ OPTIMIZER_UI_JS = r'''
       return `<span class="rule-pill ${rule.type}">${icon}<b>${esc(p.web_name)}</b>${scopeCtrl}<button type="button" class="rule-x" data-rule-del="${fid}" title="Remove rule" aria-label="Remove rule for ${esc(p.web_name)}">×</button></span>`;
     }).join('');
 
+    const cFrom = defaultConstraintsFromStep(gwi);
+    const applyLbl = cFrom > 0
+      ? (state.rulesDirty ? `Apply &amp; Optimize from GW${GW_LIST[gwi[cFrom]]}` : `Re-optimize from GW${GW_LIST[gwi[cFrom]]}`)
+      : (state.rulesDirty ? 'Apply &amp; Optimize' : 'Re-optimize');
     const applyBtn = state.baseSquad || state.mode !== 'transfers'
-      ? `<button type="button" class="btn btn-sm ${state.rulesDirty ? 'btn-accent' : ''}" data-rules-act="apply">${state.rulesDirty ? 'Apply &amp; Optimize' : 'Re-optimize'}</button>`
+      ? `<button type="button" class="btn btn-sm ${state.rulesDirty ? 'btn-accent' : ''}" data-rules-act="apply">${applyLbl}</button>`
       : '';
     bar.innerHTML = `<span class="rules-lbl">Locks &amp; Bans</span>${pills}<span class="rules-actions">${applyBtn}<button type="button" class="btn-link" data-rules-act="clear" style="font-size:12px">Clear all</button></span>`;
+  }
+
+  function hasPrefixActivityBefore(step) {
+    if (!state.baseSquad || step <= 0) return false;
+    const plan = state.plans[state.activePlanKey] || state.plans.custom;
+    if (plan && plan.weeks) {
+      for (let s = 0; s < Math.min(step, plan.weeks.length); s++) {
+        const w = plan.weeks[s];
+        if ((w.moves && w.moves.length > 0) || (w.openSlots && w.openSlots.length > 0) || w.chip) return true;
+      }
+      return false;
+    }
+    for (let s = 0; s < step; s++) {
+      if ((state.planMoves[s] && state.planMoves[s].length > 0) || (state.pendingOut[s] && state.pendingOut[s].length > 0)) return true;
+    }
+    return Boolean(state.activeChip && state.activeChip.step < step);
+  }
+
+  function defaultConstraintsFromStep(gwi) {
+    if (!state.baseSquad) return 0;
+    const sel = Math.min(state.selectedStep, gwi.length - 1);
+    if (sel > 0 && hasPrefixActivityBefore(sel)) return sel;
+    if (state.lastOptimizeFromStep > 0) return Math.min(state.lastOptimizeFromStep, gwi.length - 1);
+    return 0;
   }
 
   function toggleRule(fid, type) {
@@ -2816,18 +3028,46 @@ OPTIMIZER_UI_JS = r'''
     const endGwNum = GW_LIST[gwi[h - 1]];
 
     const optBtn = document.getElementById('btnOptimize');
+    const selStep = hasTeam ? Math.min(state.selectedStep, h - 1) : 0;
+    const selGwNum = GW_LIST[gwi[selStep]];
+    const prevSpan = selStep === 1
+      ? `GW${startGwNum}`
+      : (selStep > 1 ? `GW${startGwNum}–GW${GW_LIST[gwi[selStep - 1]]}` : '');
+    const sufSpan = selStep === h - 1 ? `GW${selGwNum}` : `GW${selGwNum}–GW${endGwNum}`;
     if (isWc) {
-      optBtn.textContent = hasTeam
-        ? (h > 1 ? `Optimize WC (GW${chipGwNum})` : `Build GW${chipGwNum} Wildcard`)
-        : (h > 1 ? `Build GW${startGwNum}–${endGwNum} WC` : `Build GW${startGwNum} Wildcard`);
+      const effFrom = hasTeam ? Math.min(selStep, state.wcStep) : 0;
+      if (hasTeam && effFrom > 0) {
+        const effGw = GW_LIST[gwi[effFrom]];
+        const keptSpan = effFrom === 1 ? `GW${startGwNum}` : `GW${startGwNum}–GW${GW_LIST[gwi[effFrom - 1]]}`;
+        optBtn.textContent = `Optimize from GW${effGw} · WC`;
+        optBtn.title = `Keep ${keptSpan} moves as planned and optimize GW${chipGwNum} Wildcard + GW${effGw}–GW${endGwNum}`;
+      } else {
+        optBtn.textContent = hasTeam
+          ? (h > 1 ? `Optimize WC (GW${chipGwNum})` : `Build GW${chipGwNum} Wildcard`)
+          : (h > 1 ? `Build GW${startGwNum}–${endGwNum} WC` : `Build GW${startGwNum} Wildcard`);
+        optBtn.title = '';
+      }
     } else if (isFh) {
-      optBtn.textContent = hasTeam && h > 1
-        ? `Optimize FH (GW${chipGwNum})`
-        : `Build GW${chipGwNum} Free Hit`;
+      const effFrom = hasTeam ? Math.min(selStep, state.fhStep) : 0;
+      if (hasTeam && effFrom > 0) {
+        const effGw = GW_LIST[gwi[effFrom]];
+        const keptSpan = effFrom === 1 ? `GW${startGwNum}` : `GW${startGwNum}–GW${GW_LIST[gwi[effFrom - 1]]}`;
+        optBtn.textContent = `Optimize from GW${effGw} · FH`;
+        optBtn.title = `Keep ${keptSpan} moves as planned and optimize GW${chipGwNum} Free Hit + GW${effGw}–GW${endGwNum}`;
+      } else {
+        optBtn.textContent = hasTeam && h > 1
+          ? `Optimize FH (GW${chipGwNum})`
+          : `Build GW${chipGwNum} Free Hit`;
+        optBtn.title = '';
+      }
+    } else if (hasTeam && selStep > 0) {
+      optBtn.textContent = selStep === h - 1 ? `Optimize GW${selGwNum} Only` : `Optimize from GW${selGwNum}`;
+      optBtn.title = `Keep ${prevSpan} transfers as planned and optimize ${sufSpan} from your ${prevSpan} squad`;
     } else {
       optBtn.textContent = h === 1
         ? `Optimize GW${startGwNum}`
         : (state.startGwIdx > 0 ? `Optimize GW${startGwNum}–${endGwNum}` : `Optimize ${h} Weeks`);
+      optBtn.title = '';
     }
 
     // Show WC Week / FH Week picker when user has a team & horizon > 1, or in guest Free Hit mode
@@ -2863,7 +3103,7 @@ OPTIMIZER_UI_JS = r'''
     document.getElementById('optDrawer').hidden = !state.drawerOpen;
     document.getElementById('btnOptions').classList.toggle('open', state.drawerOpen);
     document.getElementById('btnOptions').setAttribute('aria-expanded', String(state.drawerOpen));
-    const hasCustomOpts = state.maxHits === 0 || !state.useBench || state.rules.size > 0 || state.budgetEdited;
+    const hasCustomOpts = state.maxHits === 0 || !state.useBench || state.rules.size > 0 || state.budgetEdited || state.startGwIdx > 0;
     document.getElementById('optDot').hidden = !hasCustomOpts;
     document.getElementById('btnResetConstraints').hidden = state.rules.size === 0;
     renderConstraintsBar();
@@ -3161,12 +3401,13 @@ OPTIMIZER_UI_JS = r'''
     state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
     state.activeChip = null;
     state.focusedOpenOutId = null;
+    state.lastOptimizeFromStep = 0;
     state.activePlanKey = 'custom';
     rebuildLedgerPlans(true);
     setStatus('Cleared all transfers and active chip — back to your base squad.', 'ok');
   }
 
-  function runOptimize() {
+  function runOptimize(explicitFromStep = null) {
     const gwi = activeGwIndices();
     state.bankTenths = Math.max(0, Math.round(Number(document.getElementById('bankInput').value || 0) * 10));
     const rawBudgetEl = state.baseSquad ? document.getElementById('drawerBudgetInput') : document.getElementById('budgetInput');
@@ -3176,6 +3417,11 @@ OPTIMIZER_UI_JS = r'''
       setStatus('Load your FPL Team ID or click "or try £100m template" first.', 'err');
       return;
     }
+
+    const reqFromStep = state.baseSquad
+      ? Math.max(0, Math.min(gwi.length - 1, explicitFromStep != null ? Number(explicitFromStep) : state.selectedStep))
+      : 0;
+    if (reqFromStep > 0) ensureEditableLedger();
 
     const btn = document.getElementById('btnOptimize');
     btn.disabled = true;
@@ -3190,11 +3436,27 @@ OPTIMIZER_UI_JS = r'''
           ? evaluateHoldPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.useBench, state.sellPrices)
           : null;
 
+        const fmtKeptPrefix = (fromStep, preMoves, preChip) => {
+          if (fromStep <= 0) return '';
+          const kSpan = fromStep === 1
+            ? `GW${GW_LIST[gwi[0]]}`
+            : `GW${GW_LIST[gwi[0]]}–GW${GW_LIST[gwi[fromStep - 1]]}`;
+          const parts = [];
+          if (preChip) parts.push(`${preChip.type === 'freehit' ? 'FH' : 'WC'} GW${GW_LIST[preChip.gwIdx]}`);
+          if (preMoves > 0) parts.push(`${preMoves} move${preMoves === 1 ? '' : 's'}`);
+          const detail = parts.length ? ` (${parts.join(' + ')})` : ' (Roll)';
+          return `Kept <b>${kSpan}</b>${detail} · `;
+        };
+
         if (state.mode === 'wildcard') {
           const wcStep = Math.min(state.wcStep, gwi.length - 1);
-          const best = optimizeWithWildcard(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
+          const res = optimizeFromStep(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
+            mode: 'wildcard',
+            fromStep: reqFromStep,
             wcStep,
-            budgetTenths: (!state.baseSquad || (wcStep === 0 && state.budgetEdited)) ? state.budgetTenths : null,
+            prefixMoves: state.planMoves,
+            prefixPending: state.pendingOut,
+            budgetTenths: (!state.baseSquad || (wcStep === Math.min(reqFromStep, wcStep) && state.budgetEdited)) ? state.budgetTenths : null,
             lockByStep: c.lockByStep,
             banByStep: c.banByStep,
             sellPrices: state.sellPrices,
@@ -3203,10 +3465,16 @@ OPTIMIZER_UI_JS = r'''
             maxPerGw: 3,
             useBench: state.useBench,
           });
+          if (res.error === 'open_slots_in_prefix') {
+            setStatus(`Fill or restore the open slot in <b>GW${GW_LIST[res.errorGwIdx]}</b> before optimizing from <b>GW${GW_LIST[gwi[res.fromStep]]}</b>.`, 'err');
+            return;
+          }
+          const best = res.plan;
           if (!best) {
             setStatus('Could not find a valid 15-man Wildcard squad within that budget and your lock/ban constraints.', 'err');
             return;
           }
+          state.lastOptimizeFromStep = res.fromStep;
           state.activeChip = best.chip ? { ...best.chip, squad: [...best.chip.squad] } : null;
           seedMovesFromPlan(best);
           const custom = state.baseSquad
@@ -3217,20 +3485,21 @@ OPTIMIZER_UI_JS = r'''
           if (hold) plans.hold = hold;
           state.plans = plans;
           state.activePlanKey = state.baseSquad ? 'custom' : 'best';
-          state.selectedStep = best.chip ? best.chip.step : 0;
+          state.selectedStep = best.chip ? best.chip.step : res.fromStep;
           const ms = Math.round(performance.now() - t0);
           const wcGwNum = GW_LIST[gwi[wcStep]];
+          const keptTxt = fmtKeptPrefix(res.fromStep, res.prefixTransfers, null);
           if (best.unmetConstraints && best.unmetConstraints.length > 0) {
             const desc = best.unmetConstraints.slice(0, 3).map(u => {
               const p = pool.get(u.fpl_id);
               return `${u.type === 'lock' ? 'Lock' : 'Ban'} <b>${esc(p ? p.web_name : u.fpl_id)}</b> in GW${GW_LIST[u.gwIdx]}`;
             }).join(', ');
-            setStatus(`Built GW${wcGwNum} Wildcard, but could not satisfy all rules (${desc}).`, 'err');
+            setStatus(`${keptTxt}Built GW${wcGwNum} Wildcard, but could not satisfy all rules (${desc}).`, 'err');
           } else if (hold) {
             const gain = custom.totalEff - hold.totalEff;
             const mvTxt = custom.totalTransfers > 0 ? ` + <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}` : '';
             setStatus(
-              `Optimized <b>GW${wcGwNum} Wildcard</b>${mvTxt} in ${ms}ms · <b>${custom.totalEff.toFixed(1)} pts</b> (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> vs hold · <b>${custom.ftEnd} FT</b> left).`,
+              `${keptTxt}Optimized <b>GW${wcGwNum} Wildcard</b>${mvTxt} in ${ms}ms · <b>${custom.totalEff.toFixed(1)} pts</b> (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> vs hold · <b>${custom.ftEnd} FT</b> left).`,
               'ok'
             );
           } else {
@@ -3245,9 +3514,13 @@ OPTIMIZER_UI_JS = r'''
           const fhGwi = (!state.baseSquad) ? [fhIdx] : gwi;
           const fhStep = (!state.baseSquad) ? 0 : Math.min(state.fhStep, gwi.length - 1);
           const fhConstraints = (!state.baseSquad) ? buildStepConstraints(fhGwi) : c;
-          const best = optimizeWithFreeHit(pool, state.baseSquad, state.bankTenths, state.ft, fhGwi, {
+          const res = optimizeFromStep(pool, state.baseSquad, state.bankTenths, state.ft, fhGwi, {
+            mode: 'freehit',
+            fromStep: reqFromStep,
             fhStep,
-            budgetTenths: (!state.baseSquad || (fhStep === 0 && state.budgetEdited)) ? state.budgetTenths : null,
+            prefixMoves: state.planMoves,
+            prefixPending: state.pendingOut,
+            budgetTenths: (!state.baseSquad || (fhStep === Math.min(reqFromStep, fhStep) && state.budgetEdited)) ? state.budgetTenths : null,
             lockByStep: fhConstraints.lockByStep,
             banByStep: fhConstraints.banByStep,
             sellPrices: state.sellPrices,
@@ -3256,10 +3529,16 @@ OPTIMIZER_UI_JS = r'''
             maxPerGw: 3,
             useBench: state.useBench,
           });
+          if (res.error === 'open_slots_in_prefix') {
+            setStatus(`Fill or restore the open slot in <b>GW${GW_LIST[res.errorGwIdx]}</b> before optimizing from <b>GW${GW_LIST[gwi[res.fromStep]]}</b>.`, 'err');
+            return;
+          }
+          const best = res.plan;
           if (!best) {
             setStatus('Could not find a valid 15-man Free Hit squad within that budget and your lock/ban constraints.', 'err');
             return;
           }
+          state.lastOptimizeFromStep = res.fromStep;
           state.activeChip = best.chip ? { ...best.chip, squad: [...best.chip.squad] } : null;
           seedMovesFromPlan(best);
           const custom = state.baseSquad
@@ -3269,20 +3548,21 @@ OPTIMIZER_UI_JS = r'''
           if (hold) plans.hold = hold;
           state.plans = plans;
           state.activePlanKey = state.baseSquad ? 'custom' : 'best';
-          state.selectedStep = best.chip ? best.chip.step : 0;
+          state.selectedStep = best.chip ? best.chip.step : res.fromStep;
           const ms = Math.round(performance.now() - t0);
           const fhGwNum = GW_LIST[best.chip ? best.chip.gwIdx : fhGwi[0]];
+          const keptTxt = fmtKeptPrefix(res.fromStep, res.prefixTransfers, null);
           if (best.unmetConstraints && best.unmetConstraints.length > 0) {
             const desc = best.unmetConstraints.slice(0, 3).map(u => {
               const p = pool.get(u.fpl_id);
               return `${u.type === 'lock' ? 'Lock' : 'Ban'} <b>${esc(p ? p.web_name : u.fpl_id)}</b> in GW${GW_LIST[u.gwIdx]}`;
             }).join(', ');
-            setStatus(`Built GW${fhGwNum} Free Hit, but could not satisfy all rules (${desc}).`, 'err');
+            setStatus(`${keptTxt}Built GW${fhGwNum} Free Hit, but could not satisfy all rules (${desc}).`, 'err');
           } else if (hold) {
             const gain = custom.totalEff - hold.totalEff;
             const mvTxt = custom.totalTransfers > 0 ? ` + <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}` : '';
             setStatus(
-              `Optimized <b>GW${fhGwNum} Free Hit</b> (reverts GW${fhGwNum + 1})${mvTxt} in ${ms}ms · <b>${custom.totalEff.toFixed(1)} pts</b> (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> vs hold · <b>${custom.ftEnd} FT</b> left).`,
+              `${keptTxt}Optimized <b>GW${fhGwNum} Free Hit</b> (reverts GW${fhGwNum + 1})${mvTxt} in ${ms}ms · <b>${custom.totalEff.toFixed(1)} pts</b> (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> vs hold · <b>${custom.ftEnd} FT</b> left).`,
               'ok'
             );
           } else {
@@ -3292,9 +3572,13 @@ OPTIMIZER_UI_JS = r'''
           return;
         }
 
-        // Standard Transfer Plan
-        state.activeChip = null;
-        const best = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
+        // Standard Transfer Plan (keeps prior steps 0..reqFromStep-1 fixed verbatim!)
+        const res = optimizeFromStep(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
+          mode: 'transfers',
+          fromStep: reqFromStep,
+          prefixMoves: state.planMoves,
+          prefixPending: state.pendingOut,
+          prefixChip: state.activeChip,
           lockByStep: c.lockByStep,
           banByStep: c.banByStep,
           sellPrices: state.sellPrices,
@@ -3303,11 +3587,23 @@ OPTIMIZER_UI_JS = r'''
           maxPerGw: 3,
           useBench: state.useBench,
         });
+        if (res.error === 'open_slots_in_prefix') {
+          setStatus(`Fill or restore the open slot in <b>GW${GW_LIST[res.errorGwIdx]}</b> before optimizing from <b>GW${GW_LIST[gwi[res.fromStep]]}</b>.`, 'err');
+          return;
+        }
+        const best = res.plan;
+        state.lastOptimizeFromStep = res.fromStep;
+        state.activeChip = res.prefixChip ? { ...res.prefixChip, squad: [...res.prefixChip.squad] } : null;
         seedMovesFromPlan(best);
-        const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, null, state.sellPrices);
+        const custom = evaluateTransferLedger(pool, state.baseSquad, state.bankTenths, state.ft, gwi, state.planMoves, state.useBench, 4, null, state.sellPrices, state.activeChip);
         const plans = { custom, best, hold };
-        if (best && best.totalHits > 0 && state.maxHits > 0) {
-          const noHit = optimizeTransferPlan(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
+        if (best && (best.suffixHits ?? best.totalHits) > 0 && state.maxHits > 0) {
+          const noHitRes = optimizeFromStep(pool, state.baseSquad, state.bankTenths, state.ft, gwi, {
+            mode: 'transfers',
+            fromStep: res.fromStep,
+            prefixMoves: state.planMoves,
+            prefixPending: state.pendingOut,
+            prefixChip: state.activeChip,
             lockByStep: c.lockByStep,
             banByStep: c.banByStep,
             sellPrices: state.sellPrices,
@@ -3316,17 +3612,20 @@ OPTIMIZER_UI_JS = r'''
             maxPerGw: 3,
             useBench: state.useBench,
           });
-          if (noHit && (!noHit.unmetConstraints || noHit.unmetConstraints.length === 0)) plans.noHit = noHit;
+          if (noHitRes.plan && (!noHitRes.plan.unmetConstraints || noHitRes.plan.unmetConstraints.length === 0)) {
+            plans.noHit = noHitRes.plan;
+          }
         }
         state.plans = plans;
         state.activePlanKey = 'custom';
-        state.selectedStep = 0;
+        state.selectedStep = res.fromStep;
         const ms = Math.round(performance.now() - t0);
         const gain = custom.totalEff - hold.totalEff;
         const tags = [];
         if (state.rules.size > 0) tags.push(`${state.rules.size} rule${state.rules.size === 1 ? '' : 's'}`);
         if (state.rollBias > 0) tags.push(`Roll Bias: ${ROLL_LABELS[state.rollBias] || state.rollBias}`);
         const tagStr = tags.length ? ` (${tags.join(' · ')})` : '';
+        const keptTxt = fmtKeptPrefix(res.fromStep, res.prefixTransfers, res.prefixChip);
         if (best && best.unmetConstraints && best.unmetConstraints.length > 0) {
           const desc = best.unmetConstraints.slice(0, 3).map(u => {
             const p = pool.get(u.fpl_id);
@@ -3334,13 +3633,16 @@ OPTIMIZER_UI_JS = r'''
           }).join(', ');
           const extra = best.unmetConstraints.length > 3 ? ` (+${best.unmetConstraints.length - 3} more)` : '';
           setStatus(
-            `Could not satisfy all rules (${desc}${extra}) — try enabling <b>Allow -4</b> in Options, checking club/position limits, or relaxing a rule.`,
+            `${keptTxt}Could not satisfy all rules (${desc}${extra}) — try enabling <b>Allow -4</b> in Options, checking club/position limits, or relaxing a rule.`,
             'err'
           );
         } else {
-          const span = gwi.length === 1 ? `GW${GW_LIST[gwi[0]]}` : `GW${GW_LIST[gwi[0]]}–GW${GW_LIST[gwi[gwi.length - 1]]}`;
+          const sufLen = gwi.length - res.fromStep;
+          const span = sufLen === 1
+            ? `GW${GW_LIST[gwi[res.fromStep]]}`
+            : `GW${GW_LIST[gwi[res.fromStep]]}–GW${GW_LIST[gwi[gwi.length - 1]]}`;
           setStatus(
-            `Optimized ${span} plan${tagStr} in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'}, <b>${custom.ftEnd} FT</b> left (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
+            `${keptTxt}Optimized <b>${span}</b>${tagStr} in ${ms}ms · <b>${custom.totalTransfers}</b> transfer${custom.totalTransfers === 1 ? '' : 's'}, <b>${custom.totalHits}</b> hit${custom.totalHits === 1 ? '' : 's'}, <b>${custom.ftEnd} FT</b> left (<b>${gain >= 0 ? '+' : ''}${gain.toFixed(1)}</b> net pts vs hold).`,
             'ok'
           );
         }
@@ -3507,8 +3809,11 @@ OPTIMIZER_UI_JS = r'''
         ? `<div class="gw-rules">${gwRuleTags.slice(0, 3).join('')}${gwRuleTags.length > 3 ? `<span class="gw-rule-tag lock">+${gwRuleTags.length - 3}</span>` : ''}</div>`
         : '';
       const cardCls = ['gw-card', idx === state.selectedStep ? 'active' : '', wk.chip === 'wildcard' ? 'is-wc' : '', wk.chip === 'freehit' ? 'is-fh' : ''].filter(Boolean).join(' ');
+      const keptBadge = (editableMoves && state.selectedStep > 0 && idx < state.selectedStep)
+        ? `<span class="kept-badge" title="Kept as planned when optimizing from GW${GW_LIST[plan.weeks[state.selectedStep].gwIdx]}">Kept</span>`
+        : '';
       return `<div class="${cardCls}" data-step="${idx}" role="button" tabindex="0">
-        <div class="gw-card-head"><b>GW${gwNum}</b><span class="gw-card-score"><span class="gw-card-pts">${wk.netXiCap.toFixed(1)}</span>${deltaBadge}</span></div>
+        <div class="gw-card-head"><b>GW${gwNum}${keptBadge}</b><span class="gw-card-score"><span class="gw-card-pts">${wk.netXiCap.toFixed(1)}</span>${deltaBadge}</span></div>
         <div class="gw-card-cap">C · <strong>${esc(capName)}</strong></div>
         ${movesHtml}
         ${rulesRowHtml}
@@ -3621,7 +3926,9 @@ OPTIMIZER_UI_JS = r'''
         ? `<b>Free Hit GW${gwNum}</b> — temporary 1-week squad (reverts in GW${gwNum + 1}). Drag from <b>All Players</b> to swap inside the FH, or Lock/Ban players and re-optimize.`
         : `<b>Wildcard GW${gwNum}</b> — permanent rebuild (transfers before &amp; after are also optimized). Drag from <b>All Players</b> to swap inside the WC, or Lock/Ban and re-optimize.`)
       : (canEdit
-        ? `Hover any player and click <b>×</b> to remove them &amp; free budget — click an empty <b>+ Add</b> slot or drag from <b>All Players</b> to fill it.`
+        ? (step > 0
+          ? `Click <b>Optimize from GW${gwNum}</b> above to keep earlier moves as planned and optimize from GW${gwNum} onward — or hover any player (×) / drag from <b>All Players</b>.`
+          : `Hover any player and click <b>×</b> to remove them &amp; free budget — click an empty <b>+ Add</b> slot or drag from <b>All Players</b>. Click any later GW card to optimize from that week onward.`)
         : 'Click any shirt to view its simulated points distribution.');
 
     // --- Right: Inspector ---
@@ -4128,6 +4435,7 @@ OPTIMIZER_UI_JS = r'''
       state.plans = {};
       state.activePlanKey = 'custom';
       state.selectedStep = 0;
+      state.lastOptimizeFromStep = 0;
       state.rules.clear();
       state.rulesDirty = false;
 
@@ -4215,6 +4523,7 @@ OPTIMIZER_UI_JS = r'''
         state.plans = {};
         state.activePlanKey = 'custom';
         state.selectedStep = 0;
+        state.lastOptimizeFromStep = 0;
         state.rules.clear();
         state.rulesDirty = false;
         document.getElementById('bankInput').value = (state.bankTenths / 10).toFixed(1);
@@ -4235,7 +4544,7 @@ OPTIMIZER_UI_JS = r'''
     if (!b) return;
     state.rollBias = Number(b.dataset.rb);
     syncSeg('rollBiasSeg', 'rb', b.dataset.rb);
-    if (state.plans.best && (state.mode === 'transfers' || (state.baseSquad && state.horizon > 1))) runOptimize();
+    if (state.plans.best && (state.mode === 'transfers' || (state.baseSquad && state.horizon > 1))) runOptimize(state.lastOptimizeFromStep);
   });
   document.getElementById('chipWeekSeg').addEventListener('click', e => {
     const b = e.target.closest('button[data-cstep]');
@@ -4244,7 +4553,7 @@ OPTIMIZER_UI_JS = r'''
     if (state.mode === 'wildcard') state.wcStep = cs;
     else if (state.mode === 'freehit') state.fhStep = cs;
     updateControls();
-    if (state.plans.best && state.activeChip && state.activeChip.type === state.mode) runOptimize();
+    if (state.plans.best && state.activeChip && state.activeChip.type === state.mode) runOptimize(state.lastOptimizeFromStep);
   });
   const syncBudgetInputs = (val) => {
     const n = Math.max(80, Math.min(130, Number(val || 100)));
@@ -4291,7 +4600,7 @@ OPTIMIZER_UI_JS = r'''
     const act = e.target.closest('button[data-rules-act]');
     if (!act) return;
     if (act.dataset.rulesAct === 'apply') {
-      runOptimize();
+      runOptimize(defaultConstraintsFromStep(activeGwIndices()));
     } else if (act.dataset.rulesAct === 'clear') {
       state.rules.clear();
       state.rulesDirty = false;
@@ -4304,8 +4613,14 @@ OPTIMIZER_UI_JS = r'''
   document.getElementById('modeSeg').addEventListener('click', e => {
     const b = e.target.closest('button[data-mode]');
     if (!b) return;
+    const prevMode = state.mode;
     state.mode = b.dataset.mode;
     syncSeg('modeSeg', 'mode', state.mode);
+    const h = activeGwIndices().length;
+    if (state.baseSquad && prevMode !== state.mode) {
+      if (state.mode === 'wildcard') state.wcStep = Math.min(state.selectedStep, h - 1);
+      else if (state.mode === 'freehit') state.fhStep = Math.min(state.selectedStep, h - 1);
+    }
     if (state.mode === 'transfers' && state.activeChip) {
       state.activeChip = null;
       if (state.baseSquad) rebuildLedgerPlans(true);
@@ -4323,6 +4638,7 @@ OPTIMIZER_UI_JS = r'''
     state.wcStep = 0;
     state.fhStep = 0;
     state.selectedStep = 0;
+    state.lastOptimizeFromStep = 0;
     state.activeChip = null;
     state.planMoves = Array.from({ length: GW_LIST.length }, () => []);
     state.pendingOut = Array.from({ length: GW_LIST.length }, () => []);
@@ -4331,7 +4647,7 @@ OPTIMIZER_UI_JS = r'''
     const gwi = activeGwIndices();
     const span = gwi.length === 1 ? `GW${GW_LIST[gwi[0]]}` : `GW${GW_LIST[gwi[0]]}–GW${GW_LIST[gwi[gwi.length - 1]]}`;
     if (state.plans.best) {
-      runOptimize();
+      runOptimize(0);
     } else if (state.baseSquad) {
       rebuildLedgerPlans(false);
       setStatus(`Planning from <b>${span}</b> — adjust <b>Free Transfers</b> if needed, then click Optimize.`, 'ok');
@@ -4345,7 +4661,7 @@ OPTIMIZER_UI_JS = r'''
     state.horizon = Math.min(Number(b.dataset.h), maxH);
     syncSeg('horizonSeg', 'h', state.horizon);
     updateControls();
-    if (state.plans.best) runOptimize();
+    if (state.plans.best) runOptimize(Math.min(state.lastOptimizeFromStep, state.horizon - 1));
     else if (state.baseSquad) rebuildLedgerPlans(true);
   });
 
@@ -4363,7 +4679,7 @@ OPTIMIZER_UI_JS = r'''
     state.useBench = b.dataset.bench !== 'xi';
     syncSeg('benchSeg', 'bench', b.dataset.bench);
     updateControls();
-    if (state.plans.best) runOptimize();
+    if (state.plans.best) runOptimize(state.lastOptimizeFromStep);
     else if (state.baseSquad) rebuildLedgerPlans(true);
   });
 
@@ -4373,7 +4689,7 @@ OPTIMIZER_UI_JS = r'''
     else updateControls();
   });
 
-  document.getElementById('btnOptimize').addEventListener('click', runOptimize);
+  document.getElementById('btnOptimize').addEventListener('click', () => runOptimize(null));
   document.getElementById('btnCancelAll').addEventListener('click', cancelAllTransfers);
 
   document.getElementById('planChips').addEventListener('click', e => {
